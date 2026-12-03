@@ -11,6 +11,33 @@ requires `shellcheck` and `python3` and fails loudly without them. A contributor
 the checks at 2.1.0 cannot at 3.0.0 without installing two tools, and no reading of "removed or
 renamed stages" would have warned them.
 
+## [4.1.0] — 2026-12-03
+
+`daily-digest` now reads Jira comments and @mentions that are addressed to you. No stage was
+added or removed, and no stage requires anything new.
+
+### Added
+
+- **A Jira comments collector in `daily-digest`.** Teammates use Jira comments to say that work
+  needs more work. The Jira collector selected by assignee and status only, so it missed three
+  signals: an @mention on a ticket that is not yours, a QA comment on a ticket that left your
+  name at hand-off, and a ticket sent back from review or testing. The new collector finds
+  those tickets, reads only the comments created in the window, and drops your own comments,
+  automation, and comments you already answered. It classifies each comment as `rework`,
+  `question`, `blocked-on-you` or `fyi`. Rework goes to Today and ranks above new sprint work.
+  Questions and blocks go to Needs review as *you owe*. The recipe is in
+  `daily-digest/sources.md`.
+- Comments are paraphrased, never quoted, and each paraphrase is scrubbed with the existing PHI
+  patterns. Comment bodies are the Jira field most likely to hold PHI.
+
+### Migration
+
+None. Update the plugin and restart:
+
+```bash
+claude plugin update wb@thescubageek-workbench
+```
+
 ## [4.0.0] — 2026-10-30
 
 Every stage name now uses hyphens. The Agent Skills specification allows only lowercase letters,
