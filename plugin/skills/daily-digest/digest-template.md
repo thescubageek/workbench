@@ -34,12 +34,14 @@ sources_gap: [sentry, notion, gmail]   # unavailable this run + why (below)
 | 1 | [JIRA-123](https://your.atlassian.net/browse/JIRA-123) — <title> | [JIRA-123](https://your.atlassian.net/browse/JIRA-123), [#45](https://github.com/o/r/pull/45) | sprint P1 | Complex | opus / high | no | /wb:forge JIRA-123 |
 | 2 | <title> | [#48](https://github.com/o/r/pull/48) | changes requested | Moderate | sonnet / medium | ok | [address on #48](https://github.com/o/r/pull/48) |
 | 3 | <title> | bd-12 | ready | Trivial | haiku / low | ✅ batch | — |
+| 4 | [JIRA-130](https://your.atlassian.net/browse/JIRA-130) — <title> | [JIRA-130](https://your.atlassian.net/browse/JIRA-130) | rework: <teammate>, <date> — <paraphrase> | Moderate | sonnet / medium | ok | /wb:jira-context JIRA-130 |
 
 ## 👀 Needs review
 
 **You owe (blocks others):**
 
 - [#PR](https://github.com/o/r/pull/PR) — <title> — <who is waiting> → `<review skill>`
+- [KEY](https://your.atlassian.net/browse/KEY) — question from <teammate>, <date> — <paraphrase> → answer in Jira
 
 **Awaiting others (your work):**
 
@@ -81,4 +83,7 @@ Rendering notes:
 - **Show the changes, not everything.** Progress lists what changed since the window
   started, not the full board.
 - Put the "you owe" list first in Needs review, because it usually blocks other people.
+- **Jira comments are paraphrased, never quoted.** Write the kind, the author, the date and a
+  paraphrase of 15 words or fewer. Add the count of `fyi` comments to the Progress section as
+  one line, for example "3 FYI comments on your tickets". Do not list them.
 - If a source is in `sources_gap`, it MUST also appear under **Gaps** with a reason.

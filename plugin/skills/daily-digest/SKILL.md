@@ -1,6 +1,6 @@
 ---
 name: daily-digest
-description: Morning "catch me up + plan my day" orchestrator. Restores active-project context, pulls what changed since yesterday across Jira, wb plans, git/GitHub PRs, Sentry, Notion, Gmail, and Calendar, then produces a prioritized, session-sustainable day plan — buckets work into Progress / Needs-review / Today / Blocked, assigns each task a complexity→(model, effort, parallelism) tier for cost-optimized results, budgets the day against the rolling 5-hour usage window and your meetings, and hands work off to forge / review skills / fetch-issues with touch-grass pacing (including breaks). Use at the start of a work session, or when the user says "daily digest", "morning digest", "catch me up", "what should I work on today", "start my day", "plan my day", "standup for myself".
+description: Morning "catch me up + plan my day" orchestrator. Restores active-project context, pulls what changed since yesterday across Jira (including comments and @mentions directed at you), wb plans, git/GitHub PRs, Sentry, Notion, Gmail, and Calendar, then produces a prioritized, session-sustainable day plan — buckets work into Progress / Needs-review / Today / Blocked, assigns each task a complexity→(model, effort, parallelism) tier for cost-optimized results, budgets the day against the rolling 5-hour usage window and your meetings, and hands work off to forge / review skills / fetch-issues with touch-grass pacing (including breaks). Use at the start of a work session, or when the user says "daily digest", "morning digest", "catch me up", "what should I work on today", "start my day", "plan my day", "standup for myself".
 argument-hint: "[since-date?] [project-or-ticket?]"
 ---
 
@@ -97,7 +97,7 @@ from every collector before reconciling** — a digest reconciled on a partial s
 not seen. Collectors are read-only and independent — fan them out concurrently
 (one message, multiple `Agent` calls) for speed and cost. Use **haiku** for
 mechanical pulls (git, PR lists, calendar) and **sonnet** for sources needing
-judgment (email triage, Sentry severity, Notion relevance).
+judgment (email triage, Jira comment intent, Sentry severity, Notion relevance).
 
 Each collector pulls the **since-window** slice for its source and returns
 **PHI-scrubbed, structured notes** — never raw dumps. The exact per-source query
@@ -111,6 +111,7 @@ collector at it. Sources and what each contributes:
 | **git / GitHub PRs** | `gh`, `git` | your merged PRs + commits since window | `review-requested:@me`; your PRs with new comments/failed CI | draft/changes-requested PRs to finish |
 | **wb plans** | `docs/plans/` | tasks flipped `[x]` since window | phases at a ⛔ CHECKPOINT awaiting sign-off | first unchecked task; any OPEN journal entry |
 | **Jira** | Atlassian MCP | issues you moved to Done since window | `assignee=me AND status="In Review"`; where you're reviewer | open-sprint issues assigned to you, by rank |
+| **Jira comments** | Atlassian MCP | — | questions and blocks addressed to you in comments | rework asked for in comments; tickets sent back from review or testing |
 | **Sentry** | Sentry MCP (REST fallback) | issues you resolved | — | new / regressed / spiking issues in your projects since window |
 | **Notion** | Notion MCP | pages/db items you completed | docs/RFCs awaiting your review | tracker items assigned to you, updated since window |
 | **Gmail** | Gmail MCP | — | review requests, mentions, CI/Sentry/Jira notifications needing action | actionable threads since window |
@@ -134,6 +135,12 @@ names, PR↔issue closing refs, plan task titles referencing a Jira key, Sentry
 issue linked to a ticket, email subjects quoting a key. One **work item** = one row,
 carrying all its source links.
 
+A Jira comment note joins the row for its ticket key. It does not make a second row. The
+comment's kind decides the bucket, and it overrides the ticket's status: a ticket in
+"Ready for Testing" with a `rework` comment goes to **Today**, not to Progress or Needs review.
+A `question` or `blocked-on-you` comment puts the ticket in *you owe*. An `fyi` comment changes
+nothing.
+
 Then assign each unified item to exactly one bucket:
 
 - **✅ Progress (since window)** — merged/closed/resolved/done. Celebrate briefly;
@@ -154,6 +161,10 @@ item with the model + effort that fits its *hardest* sub-problem — not its ave
 Priority = **Impact × Urgency ÷ Effort**, with floors: *reviews that block others*
 and *P0/security/prod-down (Sentry regressions, `security`/`p0` labels)* float to the
 top; blocked items sink with a note on what unblocks them.
+
+Rank *rework sent back to you* above new sprint work. A teammate has already spent time on that
+work, and the ticket stays out of their queue until you act. Rank a `blocked-on-you` comment
+with the reviews that block others.
 
 ### Complexity → model + effort rubric
 
@@ -285,6 +296,7 @@ were never told to open is a rule with nothing to apply.
 - A "Today" list with no effort tiers or no first move.
 - Assigning `opus`/`xhigh` to mechanical work, or `haiku` to an architecture decision.
 - Silently dropping a source that failed to load.
+- A Jira comment quoted into the digest. Paraphrase the request, and scrub the paraphrase.
 - Planning a full day of heavy fan-out with no break/window-reset — you'll stall
   mid-afternoon.
 

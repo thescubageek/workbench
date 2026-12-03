@@ -139,6 +139,80 @@ Replace `-1d` with the actual window in Jira duration syntax (`-3d` for a Monday
 reaching to Friday). If no Atlassian MCP is connected →
 `unavailable: "Atlassian MCP not connected"`.
 
+## Jira comments and mentions (directed at you)
+
+Teammates use Jira comments to say that work needs more work. The queries above select by
+assignee and status only, so they miss three signals:
+
+- an @mention of you on a ticket that is not assigned to you,
+- a QA or reviewer comment on a ticket that left your name when it moved to testing,
+- a ticket sent back from review or testing to an earlier status.
+
+This collector needs judgment to classify each comment, so run it as its own **sonnet**
+collector, separate from the Jira collector above. Use the same `cloudId` and window.
+
+**Step 1 — find the candidate tickets.** Get your `accountId` from `atlassianUserInfo` first.
+Run these queries and take the union by key. Set `maxResults` to 25 or less, and keep `fields`
+to `["summary","status","assignee","updated"]`:
+
+```
+# @mentions of you, on any ticket (text ~ currentUser() also matches the description):
+text ~ currentUser() AND updated >= "-1d" ORDER BY updated DESC
+
+# Tickets that are yours now, or were yours before a hand-off to QA or a reviewer:
+(assignee = currentUser() OR assignee WAS currentUser() OR reporter = currentUser())
+  AND updated >= "-1d" AND status NOT IN ("Done","Closed") ORDER BY updated DESC
+
+# Sent back: moved from a review or testing status to an earlier status in the window.
+assignee WAS currentUser() AND status CHANGED FROM ("Waiting for Review","Ready for Testing")
+  TO ("In Progress","To Do") AFTER "-1d"
+```
+
+Replace `-1d` with the window, as in the Jira section above. Change the status names to the
+board's vocabulary in the same way. A sent-back ticket is a signal even without a comment, so
+keep it as a candidate when its comments explain nothing.
+
+**Step 2 — read the comments created in the window.** Read only the comments on the candidate
+tickets. Use `listJiraIssueComments` with `orderBy: "-created"` and stop at the first comment
+older than `SINCE`. If that tool is not available, use `getJiraIssue` with
+`fields: ["comment"]`, which embeds at most 20 comments. Do not fetch tickets that are not
+candidates.
+
+Keep a comment only if **all** of these are true:
+
+- Its `created` date is inside the window.
+- Its author is not you. Compare `accountId`, not the display name.
+- Its author is a person, not automation. Drop "Automation for Jira", the GitHub and Bitbucket
+  integrations, and other app accounts.
+- It is addressed to you. That is, it @mentions your `accountId`, or it is on a ticket that is
+  yours now, was yours before a hand-off, or was sent back.
+- You have not answered it. Drop it if a later comment by you, or a reply by you to it, exists.
+
+**Step 3 — classify each kept comment.** Give each kept comment exactly one kind:
+
+| Kind | What the comment says | Bucket in Phase 2 |
+| --- | --- | --- |
+| `rework` | QA failed, a defect was found, a change is requested, or "this needs more work" | 🎯 Today |
+| `question` | someone waits for your answer, decision, or information | 👀 Needs review → you owe |
+| `blocked-on-you` | someone cannot continue until you act | 👀 Needs review → you owe |
+| `fyi` | status news or thanks, with no action for you | no row; count it only |
+
+If you cannot decide between `fyi` and an action kind, choose the action kind. A missed request
+costs more than one extra row.
+
+**Return one note for each kept comment:** the ticket key, the `webUrl`, the kind, the author's
+display name, the comment date, and a paraphrase of the request in one line and 15 words at
+most. Teammates' names are not PHI. Comment bodies are the Jira field most likely to hold PHI.
+QA notes often name test members and paste member IDs. So:
+
+- **Never quote a comment.** Paraphrase the request ("asks for the empty state on mobile"), and
+  scrub the paraphrase with the *PHI patterns* below.
+- If you cannot state the request without PHI, write
+  "request in comment (contains PHI, not reproduced here)".
+
+If the collector finds nothing, return `none since <SINCE>`. Do not return an empty list
+without that line, because an empty list cannot be told apart from a collector that failed.
+
 ## Sentry (MCP preferred; REST fallback)
 
 **Prefer the Sentry MCP.** Its tools are deferred/discovered — at run time call
@@ -195,7 +269,8 @@ newer_than:1d in:inbox -category:promotions -category:social
 Adjust `newer_than` to the window. For each actionable thread return sender-domain,
 subject (PHI-scrubbed), and the action it implies (review X / CI failed on Y /
 mentioned in Z). Map GitHub/Jira/Sentry notification emails onto their existing work
-item during reconciliation rather than as separate items. **Email bodies may contain
+item during reconciliation rather than as separate items. A Jira comment email duplicates a
+note from the Jira comments collector. Merge the two, and keep the collector's kind. **Email bodies may contain
 PHI — extract the action, not patient content.**
 
 ## Calendar (Google Calendar MCP — `list_events`)
