@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Contract test for scripts/artifact-render.py, the artifact view renderer.
 
-Every render goes to a temp --root, never the repository's own .context/. Data is built
-here, not kept as fixture files.
+Every render goes to a temp --root, never the repository's own .context/. Dashboard data is
+built here. The other views read their data from fixtures/artifact-render/.
 """
 import copy
 import json
@@ -17,6 +17,8 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), 
 SCRIPT = os.path.join(ROOT, 'plugin/scripts/artifact-render.py')
 PLAN_VIEW = os.path.join(ROOT, 'plugin/scripts/plan-view.py')
 TEMPLATES = os.path.join(ROOT, 'plugin/scripts/artifact-templates')
+FIXTURES = os.path.join(ROOT, 'plugin/scripts/fixtures/artifact-render')
+NEW_VIEWS = ('directions', 'validation', 'findings')
 LIMIT = 8 * 1024 * 1024
 OPEN_TAG = '<script type="application/json" id="wb-data">'
 
@@ -147,6 +149,90 @@ def case_invalid_shapes():
     return ""
 
 
+def fixture(name):
+    with open(os.path.join(FIXTURES, name + '.json'), encoding='utf-8') as f:
+        return json.load(f)
+
+
+def rendered(view, data, slug):
+    r, root = render(view, data, slug=slug)
+    name = f'wb-{view}-{slug}'
+    if r.returncode != 0 or r.stdout.strip() != name:
+        return f"exit {r.returncode}, stdout {r.stdout!r}, stderr {r.stderr!r}"
+    return "" if json.loads(block(page(root, name))) == data else "embedded data differs from input"
+
+
+def fixture_renders(view):
+    return lambda: rendered(view, fixture(view), 'demo')
+
+
+def fixture_refused(view, path, secret):
+    def run():
+        r, root = render(view, src=os.path.join(FIXTURES, f'invalid-{view}.json'))
+        return refused(r, root, path, secret)
+    return run
+
+
+def case_new_view_shapes():
+    shapes = []
+    d = fixture('directions')
+    del d['chosen']
+    shapes.append(('directions', 'chosen', d, None))
+    d = fixture('directions')
+    d['directions'][1]['buys'] = ['SECRET-VALUE-7731']
+    shapes.append(('directions', 'directions[1].buys', d, 'SECRET-VALUE-7731'))
+    d = fixture('validation')
+    d['status'] = 'MOSTLY'
+    shapes.append(('validation', 'status', d, 'MOSTLY'))
+    d = fixture('validation')
+    d['intent_verdicts'][0]['verdict'] = 'SKIPPED'
+    shapes.append(('validation', 'intent_verdicts[0].verdict', d, 'SKIPPED'))
+    d = fixture('validation')
+    d['issues'][2]['severity'] = 'minor'
+    shapes.append(('validation', 'issues[2].severity', d, 'minor'))
+    d = fixture('findings')
+    del d['clear']
+    shapes.append(('findings', 'clear', d, None))
+    d = fixture('findings')
+    d['findings'][0]['failure_scenario'] = None
+    shapes.append(('findings', 'findings[0].failure_scenario', d, None))
+    for view, path, data, secret in shapes:
+        r, root = render(view, data)
+        err = refused(r, root, path, secret)
+        if err:
+            return f"{view} {path}: {err}"
+    return ""
+
+
+def case_empty_lists():
+    d = fixture('findings')
+    d['findings'] = []
+    err = rendered('findings', d, 'empty')
+    if err:
+        return f"findings: {err}"
+    d = fixture('validation')
+    d['intent_verdicts'], d['issues'] = [], []
+    err = rendered('validation', d, 'empty')
+    return f"validation: {err}" if err else ""
+
+
+def case_line_kinds():
+    for value in (42, '42-48'):
+        d = fixture('findings')
+        d['findings'][0]['line'] = value
+        err = rendered('findings', d, 'line')
+        if err:
+            return f"line {value!r}: {err}"
+    for value in (True, 4.5, [1], None):
+        d = fixture('findings')
+        d['findings'][0]['line'] = value
+        r, root = render('findings', d)
+        err = refused(r, root, 'findings[0].line')
+        if err:
+            return f"line {value!r}: {err}"
+    return ""
+
+
 def case_not_json():
     for label, raw in (('not JSON', '{"plan": '), ('empty stdin', '')):
         r, root = render('dashboard', raw=raw)
@@ -243,7 +329,20 @@ cases = [
     ("8 MB: exactly at the limit renders, one byte over is refused", case_size),
     ("a second render of the same name replaces index.html", case_second_render),
     ("exit 2: unknown view, missing input file, empty slug", case_exit2),
+    ("each new view: a missing key, a wrong type, a bad enum, a null are refused", case_new_view_shapes),
+    ("an empty findings[] and empty validation lists render", case_empty_lists),
+    ("findings line: an int and a string render; a bool, float, list, null are refused", case_line_kinds),
 ]
+INVALID_FIXTURES = {
+    'directions': ('directions[0].fails_if', None),
+    'validation': ('intent_verdicts', 'S1 PASS'),
+    'findings': ('findings[0].verdict', 'REFUTED'),
+}
+for view in NEW_VIEWS:
+    path, secret = INVALID_FIXTURES[view]
+    cases.append((f"fixture {view}.json renders: name on stdout, data round-trips", fixture_renders(view)))
+    cases.append((f"fixture invalid-{view}.json: exit 1, one schema line naming {path}, no value",
+                  fixture_refused(view, path, secret)))
 
 PORTABILITY_RULES = [
     ('esm.sh', re.compile(r'esm\.sh')),

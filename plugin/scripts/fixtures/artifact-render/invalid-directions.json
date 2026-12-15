@@ -1,0 +1,13 @@
+{
+  "topic": "How the cache invalidates entries",
+  "chosen": "Time-based expiry",
+  "directions": [
+    {
+      "name": "Time-based expiry",
+      "shape": "Each entry carries a fixed TTL.",
+      "precedent": "src/cache/session_store.py:40",
+      "buys": "No coupling between writers and the cache.",
+      "costs": "Readers see stale data for up to one TTL."
+    }
+  ]
+}

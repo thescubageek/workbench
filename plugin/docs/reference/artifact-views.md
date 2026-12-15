@@ -181,3 +181,87 @@ Phase grouping:
 
 - A task belongs to the nearest `## Phase N:` or `## Planning Phase` heading above it.
 - A task with no such heading above it goes into a phase with the heading `Ungrouped`.
+
+### directions
+
+**Where**: `/wb:explore-design`, at Step 7, after the completion message.
+
+**Slug**: the plan directory name.
+
+**Surface rule**: Conductor in this version. A later version may use the built-in surface.
+Even then, the page is never uploaded without the user's yes.
+
+**Schema**:
+
+| Field | Type | Content |
+| ----- | ---- | ------- |
+| `topic` | string | The decision that the exploration is about. |
+| `chosen` | string | The `name` of the chosen direction. |
+| `directions[]` | array | Each direction has `name`, `shape`, `precedent`, `buys`, `costs` and `fails_if`. |
+
+Field rules:
+
+- Every field is required. No field is null.
+- Each field of a direction is a string.
+- The stage supplies two to four directions. The schema does not check the count.
+- `chosen` matches the `name` of one direction.
+
+**Built from**: the exploration document's Directions Considered
+(`plugin/skills/explore-design/templates/exploration-document.md:60-72`) and its Decision Record.
+
+### validation
+
+**Where**: `/wb:validate-execution`, at the end of Step 6, after the verdicts are written back.
+
+**Slug**: the plan directory name.
+
+**Surface rule**: Conductor in this version. A later version may use the built-in surface.
+Even then, the page is never uploaded without the user's yes.
+
+**Schema**:
+
+| Field | Type | Content |
+| ----- | ---- | ------- |
+| `plan` | string | The plan directory name. |
+| `status` | string | `PASSED`, `PASSED WITH ISSUES` or `FAILED`. |
+| `intent_verdicts[]` | array | Each verdict has `id`, `statement`, `verdict` and `evidence`. |
+| `issues[]` | array | Each issue has `severity` and `summary`. |
+
+Field rules:
+
+- Every field is required. No field is null.
+- A verdict's `verdict` is `PASS`, `FAIL` or `DEFERRED`.
+- An issue's `severity` is `critical`, `non-critical` or `risk`.
+- Both lists can be empty. A plan without an Intent section has no verdicts.
+
+**Built from**: the validation report (`plugin/skills/validate-execution/templates.md:15-177`).
+The stage uses its Overall Status, its Intent Verdicts table, and its Issues and Risks lists.
+
+### findings
+
+**Where**: `/wb:adversarial-review`, at Step 7, after the restatement and "Checked and clear".
+Verify-only mode publishes nothing.
+
+**Slug**: the review target: a pull request number, a branch or a path.
+
+**Surface rule**: Conductor in this version. A later version may use the built-in surface.
+Even then, the page is never uploaded without the user's yes.
+
+**Schema**:
+
+| Field | Type | Content |
+| ----- | ---- | ------- |
+| `target` | string | The review target. |
+| `findings[]` | array | Each finding has `verdict`, `file`, `line`, `summary`, `failure_scenario` and `category`. |
+| `clear[]` | array | Each item is one "Checked and clear" line, as a string. |
+
+Field rules:
+
+- Every field is required. No field is null.
+- A finding's `verdict` is `CONFIRMED` or `PLAUSIBLE`.
+- A finding's `line` is an integer or a string. The page only displays it.
+- A boolean, a float, a list or null in `line` is refused.
+- `findings[]` can be empty. A clean review emits `ReportFindings` with an empty array.
+
+**Built from**: the `ReportFindings` call (`plugin/skills/adversarial-review/templates.md:70-85`)
+and the "Checked and clear" lines.

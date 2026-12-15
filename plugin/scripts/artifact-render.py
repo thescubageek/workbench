@@ -46,12 +46,34 @@ VIEWS = {
             verdict_date=null('str')))),
         journal=lst(obj(time=null('str'), label='str', state=null(enum('open', 'closed')))),
     ),
+    'directions': obj(
+        topic='str',
+        chosen='str',
+        directions=lst(obj(
+            name='str', shape='str', precedent='str', buys='str', costs='str', fails_if='str')),
+    ),
+    'validation': obj(
+        plan='str',
+        status=enum('PASSED', 'PASSED WITH ISSUES', 'FAILED'),
+        intent_verdicts=lst(obj(
+            id='str', statement='str', verdict=enum('PASS', 'FAIL', 'DEFERRED'), evidence='str')),
+        issues=lst(obj(severity=enum('critical', 'non-critical', 'risk'), summary='str')),
+    ),
+    'findings': obj(
+        target='str',
+        findings=lst(obj(
+            verdict=enum('CONFIRMED', 'PLAUSIBLE'), file='str', line='int_or_str',
+            summary='str', failure_scenario='str', category='str')),
+        clear=lst('str'),
+    ),
 }
 
 SCALARS = {
     'str': (lambda v: isinstance(v, str), 'expected a string'),
     'int': (lambda v: isinstance(v, int) and not isinstance(v, bool), 'expected an integer'),
     'bool': (lambda v: isinstance(v, bool), 'expected a boolean'),
+    'int_or_str': (lambda v: isinstance(v, str) or (isinstance(v, int) and not isinstance(v, bool)),
+                   'expected an integer or a string'),
 }
 
 

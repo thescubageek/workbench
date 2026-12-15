@@ -1,0 +1,38 @@
+{
+  "plan": "2026-12-01-cache-invalidation",
+  "status": "PASSED WITH ISSUES",
+  "intent_verdicts": [
+    {
+      "id": "S1",
+      "statement": "A reader sees a write within one second.",
+      "verdict": "PASS",
+      "evidence": "tests/cache/test_invalidation.py: 14 passed"
+    },
+    {
+      "id": "S2",
+      "statement": "No writer bypasses the change event.",
+      "verdict": "FAIL",
+      "evidence": "src/jobs/nightly_import.py:88 writes to the store directly"
+    },
+    {
+      "id": "S3",
+      "statement": "Cache hit rate stays above 90 percent.",
+      "verdict": "DEFERRED",
+      "evidence": "Needs a week of production metrics."
+    }
+  ],
+  "issues": [
+    {
+      "severity": "critical",
+      "summary": "The nightly import job writes to the store without publishing an event."
+    },
+    {
+      "severity": "non-critical",
+      "summary": "The invalidation handler logs at debug level only."
+    },
+    {
+      "severity": "risk",
+      "summary": "A slow event consumer may delay invalidation during peak load."
+    }
+  ]
+}
