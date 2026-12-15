@@ -139,7 +139,7 @@ runs before cutting a release.
 ./plugin/scripts/check
 ```
 
-Runs, in order: `shellcheck-gate` (shellcheck ≥ 0.9.0 required), `lint --all`, `check-guards`, `test-guards`, `test-count`, `test-phi-patterns`, `test-quiet`, `test-check`, `test-lint`, `test-prime`, `test-pr-template`, `test-wbte-dictionary`, `test-pr-identity`, `evals/link_check.py`, `evals/token_check.py`. **Every
+Runs, in order: `shellcheck-gate` (shellcheck ≥ 0.9.0 required), `lint --all`, `check-guards`, `test-guards`, `test-count`, `test-phi-patterns`, `test-quiet`, `test-check`, `test-lint`, `test-prime`, `test-pr-template`, `test-wbte-dictionary`, `test-pr-identity`, `test-plan-view`, `test-artifact-render`, `evals/link_check.py`, `evals/token_check.py`. **Every
 gate runs even after one fails** — knowing that something is broken is less useful than knowing
 which things are. Exits 0 only if all of them pass.
 
@@ -422,6 +422,47 @@ files of a `PULL_REQUEST_TEMPLATE/` directory. With no template, the one line is
 Contract tests for `pr-template`: each location, GitHub's order, names in any case, a template
 directory, no template, a run from a subdirectory, and a run outside a repository. Run after
 changing `pr-template`.
+
+### `plan-view.py`
+
+Prints a plan's dashboard as JSON. It reads task lines and the current phase the way `hooks/wb-prime.sh` reads them, so its counts equal the counts the hook prints. The rules for artifact views are in [artifact-views.md](../docs/reference/artifact-views.md).
+
+```bash
+"${CLAUDE_PLUGIN_ROOT}/scripts/plan-view.py" "docs/plans/<plan-dir>"
+```
+
+Inside a shipped skill, use the braced form, as the `count` section explains. Exit 0 is the JSON on stdout. Exit 2 is a missing directory or `tasks.md`, with one line on stderr. It needs python3 3.9 or later and only the standard library.
+
+### `test-plan-view`
+
+Contract tests for `plan-view.py`. The task patterns come from `wb-prime.sh` at run time, never from a copy here. Each fixture runs through the hook and through the script, and the counts must match. Fixtures cover continuation lines, digitless IDs, implementation phases, intent, journal and docs. Run after changing `plan-view.py` or the task patterns in `wb-prime.sh`.
+
+```bash
+./plugin/scripts/test-plan-view
+```
+
+### `artifact-render.py`
+
+Writes the page for one artifact view. It checks the JSON against the view's schema and size limit, escapes the data into the view's template, and prints the page directory name. The page is `<root>/.context/artifacts/<name>/index.html`. The contract is in [artifact-views.md](../docs/reference/artifact-views.md).
+
+```bash
+"${CLAUDE_PLUGIN_ROOT}/scripts/plan-view.py" "docs/plans/<plan-dir>" \
+  | "${CLAUDE_PLUGIN_ROOT}/scripts/artifact-render.py" dashboard - --slug "<plan-dir>"
+```
+
+Use the braced form inside a shipped skill. Exit 0 is the directory name on stdout. Exit 1 is refused input, with one line on stderr that never holds the value. Exit 2 is a script that cannot run: bad usage, an unknown view, a missing template or unreadable input. It needs python3 3.9 or later and only the standard library.
+
+### `test-artifact-render`
+
+Contract tests for `artifact-render.py`. Every render goes to a temporary `--root`. The tests cover a valid page, schema refusals, input that is not JSON, escaping, page naming with a long slug, the size limit, and the template portability check with planted cases. Run after changing `artifact-render.py` or a template.
+
+```bash
+./plugin/scripts/test-artifact-render
+```
+
+### `artifact-templates/`
+
+The HTML templates that `artifact-render.py` fills, one file per view. A template is vanilla HTML, CSS and JS with one `/*WB-DATA*/` marker where the renderer embeds the data. It sets each value with `textContent`, never `innerHTML`. The rules are in [artifact-views.md](../docs/reference/artifact-views.md).
 
 ## Configuration
 
