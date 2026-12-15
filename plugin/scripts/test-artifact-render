@@ -1,0 +1,260 @@
+#!/usr/bin/env python3
+"""Contract test for scripts/artifact-render.py, the artifact view renderer.
+
+Every render goes to a temp --root, never the repository's own .context/. Data is built
+here, not kept as fixture files.
+"""
+import copy
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
+SCRIPT = os.path.join(ROOT, 'plugin/scripts/artifact-render.py')
+PLAN_VIEW = os.path.join(ROOT, 'plugin/scripts/plan-view.py')
+LIMIT = 8 * 1024 * 1024
+OPEN_TAG = '<script type="application/json" id="wb-data">'
+
+WORK = tempfile.mkdtemp(prefix='test-artifact-render.')
+_n = [0]
+
+
+def new_root():
+    _n[0] += 1
+    d = os.path.join(WORK, f'root{_n[0]}')
+    os.makedirs(d)
+    return d
+
+
+def dashboard():
+    return {
+        'plan': '2026-12-09-demo',
+        'docs': {'research': 'complete', 'design': None, 'tasks': 'in-progress'},
+        'current_phase': '1',
+        'phases': [
+            {'heading': 'Phase 1: A', 'tasks': [
+                {'id': 'P1-T1', 'done': True, 'text': 'one', 'completed': '2026-12-15 10:00'},
+                {'id': 'P1-T2', 'done': False, 'text': 'two', 'completed': None}]},
+            {'heading': 'Phase 2: B', 'tasks': []},
+            {'heading': 'Phase 3: C', 'tasks': [
+                {'id': 'P3-T1', 'done': False, 'text': 'three', 'completed': None}]},
+        ],
+        'counts': {'done': 1, 'open': 2},
+        'intent': {'goal': 'Ship it.', 'statements': [
+            {'id': 'S1', 'text': 'It ships.', 'verdict': 'PASS', 'verdict_date': '2026-12-15'},
+            {'id': 'S2', 'text': 'It works.', 'verdict': None, 'verdict_date': None}]},
+        'journal': [{'time': '2026-12-15 10:00', 'label': 'P1-T1', 'state': 'closed'},
+                    {'time': None, 'label': 'loose', 'state': None}],
+    }
+
+
+def render(view, data=None, slug='demo', root=None, raw=None, src=None, direct=False):
+    root = root or new_root()
+    args = [view, src if src is not None else '-', '--slug', slug, '--root', root]
+    cmd = [SCRIPT] + args if direct else [sys.executable, '-I', SCRIPT] + args
+    stdin = raw if raw is not None else (json.dumps(data) if data is not None else '')
+    r = subprocess.run(cmd, input=stdin, capture_output=True, text=True, encoding='utf-8')
+    return r, root
+
+
+def files_under(root):
+    out = []
+    for d, _, fs in os.walk(root):
+        out += [os.path.relpath(os.path.join(d, f), root) for f in fs]
+    return sorted(out)
+
+
+def page(root, name):
+    with open(os.path.join(root, '.context', 'artifacts', name, 'index.html'), encoding='utf-8') as f:
+        return f.read()
+
+
+def block(html):
+    start = html.index(OPEN_TAG) + len(OPEN_TAG)
+    return html[start:html.index('</script>', start)]
+
+
+def case_valid():
+    data = dashboard()
+    r, root = render('dashboard', data, slug='2026-12-09-demo', direct=True)
+    name = 'wb-dashboard-2026-12-09-demo'
+    if r.returncode != 0 or r.stdout.strip() != name:
+        return f"exit {r.returncode}, stdout {r.stdout!r}, stderr {r.stderr!r}"
+    want = [os.path.join('.context', 'artifacts', name, 'index.html')]
+    if files_under(root) != want:
+        return f"files {files_under(root)}"
+    got = json.loads(block(page(root, name)))
+    return "" if got == data else "embedded data differs from input"
+
+
+def case_pipeline():
+    plan = os.path.join(WORK, 'pipe', '2026-01-01-pipe')
+    os.makedirs(plan)
+    with open(os.path.join(plan, 'tasks.md'), 'w', encoding='utf-8') as f:
+        f.write("---\nstatus: in-progress\ncurrent_phase: 1\n---\n\n## Phase 1: A\n\n"
+                "- [x] **P1-T1** — one (completed 2026-12-15 10:00)\n- [ ] **P1-T2** — two\n")
+    with open(os.path.join(plan, 'README.md'), 'w', encoding='utf-8') as f:
+        f.write("# P\n\n## Intent\n\n**Goal**: g\n\n- **S1**: one → PASS 2026-12-15\n")
+    pv = subprocess.run([sys.executable, '-I', PLAN_VIEW, plan], capture_output=True, text=True, encoding='utf-8')
+    if pv.returncode != 0:
+        return f"plan-view exit {pv.returncode}: {pv.stderr.strip()}"
+    r, root = render('dashboard', raw=pv.stdout, slug='2026-01-01-pipe')
+    if r.returncode != 0 or r.stdout.strip() != 'wb-dashboard-2026-01-01-pipe':
+        return f"exit {r.returncode}, stdout {r.stdout!r}, stderr {r.stderr!r}"
+    return "" if json.loads(block(page(root, 'wb-dashboard-2026-01-01-pipe'))) == json.loads(pv.stdout) else "data differs"
+
+
+def refused(r, root, path=None, secret=None):
+    lines = r.stderr.splitlines()
+    if r.returncode != 1:
+        return f"exit {r.returncode}, stderr {r.stderr!r}"
+    if len(lines) != 1 or not lines[0].startswith('artifact-render:'):
+        return f"stderr {r.stderr!r}"
+    if path is not None and not lines[0].startswith('artifact-render: schema: ' + path + ':'):
+        return f"stderr {lines[0]!r} does not name {path}"
+    if secret is not None and (secret in r.stderr or secret in r.stdout):
+        return "the refused value was printed"
+    if files_under(root):
+        return f"files written: {files_under(root)}"
+    return ""
+
+
+def case_invalid_shapes():
+    secret = 'SECRET-VALUE-7731'
+    shapes = []
+    d = dashboard()
+    del d['counts']
+    shapes.append(('counts', d, None))
+    d = dashboard()
+    d['phases'][0]['tasks'][1]['done'] = secret
+    shapes.append(('phases[0].tasks[1].done', d, secret))
+    d = dashboard()
+    d['intent']['statements'][1]['verdict'] = 'MAYBE'
+    shapes.append(('intent.statements[1].verdict', d, 'MAYBE'))
+    d = dashboard()
+    d['phases'][2]['tasks'][0]['completed'] = 12345
+    shapes.append(('phases[2].tasks[0].completed', d, '12345'))
+    for path, data, secret_value in shapes:
+        r, root = render('dashboard', data)
+        err = refused(r, root, path, secret_value)
+        if err:
+            return f"{path}: {err}"
+    return ""
+
+
+def case_not_json():
+    for label, raw in (('not JSON', '{"plan": '), ('empty stdin', '')):
+        r, root = render('dashboard', raw=raw)
+        err = refused(r, root)
+        if err:
+            return f"{label}: {err}"
+    return ""
+
+
+def case_escape():
+    data = dashboard()
+    data['plan'] = '</script><img src=x onerror=alert(1)>'
+    data['phases'][0]['tasks'][0]['text'] = 'a <!-- b'
+    r, root = render('dashboard', data)
+    if r.returncode != 0:
+        return f"exit {r.returncode}, stderr {r.stderr!r}"
+    text = block(page(root, r.stdout.strip()))
+    if '</' in text or '<!--' in text:
+        return "raw block contains </ or <!--"
+    return "" if json.loads(text) == data else "data differs after escape"
+
+
+def case_long_slug():
+    r, _ = render('dashboard', dashboard(), slug='a' * 99 + '-')
+    name = r.stdout.strip()
+    if r.returncode != 0:
+        return f"exit {r.returncode}"
+    r2, _ = render('dashboard', dashboard(), slug='a' * 50 + ' ' + 'b' * 49)
+    name2 = r2.stdout.strip()
+    for n in (name, name2):
+        if len(n) > 64 or n.endswith('-') or not n.startswith('wb-dashboard-'):
+            return f"name {n!r} ({len(n)} chars)"
+    return ""
+
+
+def case_slug_case():
+    r, _ = render('dashboard', dashboard(), slug='My_Plan Name')
+    return "" if r.returncode == 0 and r.stdout.strip() == 'wb-dashboard-my-plan-name' else f"stdout {r.stdout!r}"
+
+
+def case_size():
+    data = dashboard()
+    data['pad'] = ''
+    r, root = render('dashboard', data, slug='size')
+    if r.returncode != 0:
+        return f"baseline exit {r.returncode}"
+    base = os.path.getsize(os.path.join(root, '.context', 'artifacts', 'wb-dashboard-size', 'index.html'))
+    data['pad'] = 'a' * (LIMIT - base)
+    r, root = render('dashboard', data, slug='size')
+    if r.returncode != 0:
+        return f"at limit: exit {r.returncode}, stderr {r.stderr!r}"
+    if os.path.getsize(os.path.join(root, '.context', 'artifacts', 'wb-dashboard-size', 'index.html')) != LIMIT:
+        return "at-limit page is not exactly 8 MB"
+    data['pad'] += 'a'
+    r, root = render('dashboard', data, slug='size')
+    err = refused(r, root)
+    return f"one byte over: {err}" if err else ""
+
+
+def case_second_render():
+    root = new_root()
+    first = dashboard()
+    second = copy.deepcopy(first)
+    second['plan'] = 'replaced'
+    for data in (first, second):
+        r, _ = render('dashboard', data, slug='again', root=root)
+        if r.returncode != 0:
+            return f"exit {r.returncode}"
+    if files_under(root) != [os.path.join('.context', 'artifacts', 'wb-dashboard-again', 'index.html')]:
+        return f"files {files_under(root)}"
+    return "" if json.loads(block(page(root, 'wb-dashboard-again'))) == second else "index.html not replaced"
+
+
+def case_exit2():
+    checks = [
+        ('unknown view', render('no-such-view', dashboard())),
+        ('missing input file', render('dashboard', src=os.path.join(WORK, 'missing.json'))),
+        ('empty slug', render('dashboard', dashboard(), slug='--__  ')),
+    ]
+    for label, (r, root) in checks:
+        if r.returncode != 2 or r.stdout or files_under(root):
+            return f"{label}: exit {r.returncode}, stdout {r.stdout!r}, stderr {r.stderr!r}"
+    return ""
+
+
+cases = [
+    ("valid render: name on stdout, only index.html, data round-trips", case_valid),
+    ("plan-view.py | artifact-render.py dashboard - renders", case_pipeline),
+    ("each invalid shape: exit 1, one schema line with the path, no value, no file", case_invalid_shapes),
+    ("not valid JSON and empty stdin: exit 1, no file", case_not_json),
+    ("</script> and <!-- values: block round-trips, raw text has neither", case_escape),
+    ("a 100-character slug: name at most 64 chars, no trailing -", case_long_slug),
+    ("My_Plan Name -> wb-dashboard-my-plan-name", case_slug_case),
+    ("8 MB: exactly at the limit renders, one byte over is refused", case_size),
+    ("a second render of the same name replaces index.html", case_second_render),
+    ("exit 2: unknown view, missing input file, empty slug", case_exit2),
+]
+
+bad = 0
+try:
+    for why, fn in cases:
+        try:
+            err = fn()
+        except Exception as e:
+            err = f"{type(e).__name__}: {e}"
+        if err:
+            bad += 1
+        print(f"  {'✓' if not err else '✗'} {why}{'  — ' + err if err else ''}")
+finally:
+    shutil.rmtree(WORK, ignore_errors=True)
+
+print(f"\ntest-artifact-render: {len(cases) - bad}/{len(cases)} — {'PASS' if not bad else 'FAIL'}")
+sys.exit(1 if bad else 0)
