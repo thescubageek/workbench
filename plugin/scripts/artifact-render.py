@@ -1,18 +1,27 @@
 #!/usr/bin/env python3
 """artifact-render.py <view> <json-file|-> --slug <text> [--root <dir>] — write a view's page.
+   artifact-render.py mockup <mockup.html> --slug <text> [--root <dir>] — write a mockup's page.
 
 exit 0  the page directory name on stdout; the page is <root>/.context/artifacts/<name>/index.html
 exit 1  input refused: not valid JSON, schema or size; one stderr line, never the value
 exit 2  cannot run: usage, unknown view, missing or malformed template, unreadable input
 """
 import argparse
+import base64
+import html
 import json
+import mimetypes
 import os
 import re
 import sys
+from html.parser import HTMLParser
+from urllib.parse import unquote, urlsplit
 
 LIMIT = 8 * 1024 * 1024
 MARKER = '/*WB-DATA*/'
+REMOVED = '/*WB-REMOVED*/'
+ALLOWED_HOSTS = {'esm.sh', 'fonts.googleapis.com', 'fonts.gstatic.com'}
+ATTR = re.compile(r'[\s/]*([^\s"\'>/=]+)(?:\s*=\s*("[^"]*"|\'[^\']*\'|[^\s>]+))?')
 TEMPLATES = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'artifact-templates')
 
 
@@ -127,6 +136,133 @@ def cannot_run(msg):
     sys.exit(2)
 
 
+def src_span(tag_text):
+    pos = re.match(r'<[^\s/>]+', tag_text).end()
+    while True:
+        m = ATTR.match(tag_text, pos)
+        if not m:
+            return None
+        if m.group(1).lower() == 'src' and m.group(2):
+            return m.span(2)
+        pos = m.end()
+
+
+class MockupScan(HTMLParser):
+    def __init__(self, text, base, root):
+        super().__init__(convert_charrefs=False)
+        self.text, self.base, self.root = text, base, root
+        self.lines = [0] + [m.end() for m in re.finditer('\n', text)]
+        self.edits, self.removed, self.body, self.script = [], [], None, None
+
+    def at(self):
+        line, col = self.getpos()
+        return self.lines[line - 1] + col
+
+    def local(self, ref, binary):
+        path = os.path.realpath(os.path.join(self.base, unquote(urlsplit(ref).path)))
+        if os.path.commonpath([path, self.root]) != self.root:
+            return None
+        try:
+            with open(path, 'rb') as f:
+                raw = f.read()
+            return raw if binary else raw.decode('utf-8')
+        except (OSError, ValueError):
+            return None
+
+    def handle_starttag(self, tag, attrs):
+        start = self.at()
+        end = start + len(self.get_starttag_text())
+        attrs = dict(attrs)
+        if tag == 'body' and self.body is None:
+            self.body = end
+        ref = attrs.get('href' if tag == 'link' else 'src')
+        if tag not in ('link', 'script', 'img') or not ref or ref.lower().startswith('data:'):
+            return
+        external = bool(urlsplit(ref).scheme) or ref.startswith('//')
+        if tag == 'img':
+            if not external:
+                raw = self.local(ref, True)
+                if raw is None:
+                    self.remove(ref, start, end)
+                else:
+                    ext = os.path.splitext(urlsplit(ref).path)[1].lower()
+                    mime = 'image/svg+xml' if ext == '.svg' else (
+                        mimetypes.guess_type('x' + ext)[0] or 'application/octet-stream')
+                    url = f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
+                    span = src_span(self.get_starttag_text())
+                    self.edits.append((start + span[0], start + span[1], f'"{url}"'))
+            return
+        if external and urlsplit(ref).hostname in ALLOWED_HOSTS:
+            return
+        if tag == 'script':
+            self.script = (ref, start)
+        elif external:
+            self.remove(ref, start, end)
+        elif 'stylesheet' in (attrs.get('rel') or '').lower().split():
+            css = self.local(ref, False)
+            if css is None:
+                self.remove(ref, start, end)
+            else:
+                self.edits.append((start, end, f'<style>{css}</style>'))
+
+    def handle_endtag(self, tag):
+        if tag == 'script' and self.script:
+            ref, start = self.script
+            self.script = None
+            self.remove(ref, start, self.text.index('>', self.at()) + 1)
+
+    def remove(self, ref, start, end):
+        self.removed.append(ref)
+        self.edits.append((start, end, ''))
+
+    def close(self):
+        super().close()
+        if self.script:
+            ref, start = self.script
+            self.script = None
+            self.remove(ref, start, len(self.text))
+
+
+def render_mockup(args, name):
+    try:
+        with open(os.path.join(TEMPLATES, 'mockup-banner.html'), encoding='utf-8') as f:
+            fragment = f.read()
+    except OSError:
+        cannot_run("missing banner fragment: mockup-banner.html")
+    if fragment.count(REMOVED) != 1:
+        cannot_run(f"the banner fragment must hold {REMOVED} exactly once")
+    try:
+        with open(args.source, 'rb') as f:
+            text = f.read().decode('utf-8')
+    except (OSError, ValueError):
+        cannot_run("cannot read the mockup")
+
+    scan = MockupScan(text, os.path.dirname(os.path.abspath(args.source)), os.path.realpath(args.root))
+    scan.feed(text)
+    scan.close()
+    edits = scan.edits
+    if scan.removed:
+        items = ''.join(f'<li>{html.escape(ref)}</li>' for ref in scan.removed)
+        pos = scan.body or 0
+        edits.append((pos, pos, fragment.replace(REMOVED, items)))
+    for start, end, value in sorted(edits, key=lambda e: (e[0], e[1]), reverse=True):
+        text = text[:start] + value + text[end:]
+    body = text.encode('utf-8')
+    if len(body) > LIMIT:
+        print(f"artifact-render: size: the page is over {LIMIT} bytes", file=sys.stderr)
+        return 1
+    return write_page(args.root, name, body)
+
+
+def write_page(root, name, body):
+    page_dir = os.path.join(root, '.context', 'artifacts', name)
+    os.makedirs(page_dir, exist_ok=True)
+    with open(os.path.join(page_dir, 'index.html'), 'wb') as f:
+        f.write(body)
+    print(name)
+    return 0
+
+
 def main(argv):
     parser = argparse.ArgumentParser(prog='artifact-render.py')
     parser.add_argument('view')
@@ -135,11 +271,13 @@ def main(argv):
     parser.add_argument('--root', default=os.getcwd())
     args = parser.parse_args(argv)
 
-    if args.view not in VIEWS:
+    if args.view != 'mockup' and args.view not in VIEWS:
         cannot_run(f"unknown view: {args.view}")
     name = page_name(args.view, args.slug)
     if name is None:
         cannot_run("the slug is empty after normalization")
+    if args.view == 'mockup':
+        return render_mockup(args, name)
     try:
         with open(os.path.join(TEMPLATES, args.view + '.html'), encoding='utf-8') as f:
             template = f.read()
@@ -169,12 +307,7 @@ def main(argv):
         print(f"artifact-render: {e}", file=sys.stderr)
         return 1
 
-    page_dir = os.path.join(args.root, '.context', 'artifacts', name)
-    os.makedirs(page_dir, exist_ok=True)
-    with open(os.path.join(page_dir, 'index.html'), 'wb') as f:
-        f.write(body)
-    print(name)
-    return 0
+    return write_page(args.root, name, body)
 
 
 if __name__ == '__main__':

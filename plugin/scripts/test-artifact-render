@@ -4,14 +4,18 @@
 Every render goes to a temp --root, never the repository's own .context/. Dashboard data is
 built here. The other views read their data from fixtures/artifact-render/.
 """
+import base64
 import copy
+import html
 import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
+import zlib
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
 SCRIPT = os.path.join(ROOT, 'plugin/scripts/artifact-render.py')
@@ -340,6 +344,174 @@ def case_exit2():
     return ""
 
 
+BANNER = os.path.join(TEMPLATES, 'mockup-banner.html')
+REMOVED = '/*WB-REMOVED*/'
+FONTS = '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter">'
+CSS = '.card { color: #123456; }\n'
+
+
+def png():
+    def chunk(kind, data):
+        return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
+    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 1, 1, 8, 2, 0, 0, 0))
+            + chunk(b'IDAT', zlib.compress(b'\x00\xff\x00\x00')) + chunk(b'IEND', b''))
+
+
+def write(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, 'wb' if isinstance(data, bytes) else 'w', encoding=None if isinstance(data, bytes) else 'utf-8',
+              newline=None if isinstance(data, bytes) else '') as f:
+        f.write(data)
+
+
+def render_mockup(src, root, slug='demo'):
+    cmd = [sys.executable, '-I', SCRIPT, 'mockup', src, '--slug', slug, '--root', root]
+    return subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8')
+
+
+def banner(names):
+    with open(BANNER, encoding='utf-8') as f:
+        fragment = f.read()
+    return fragment.replace(REMOVED, ''.join(f'<li>{html.escape(n)}</li>' for n in names))
+
+
+DIRTY = ('<!DOCTYPE html>\n<html lang="en">\n<head>\n'
+         '  <!-- <link rel="stylesheet" href="commented.css"> -->\n'
+         '  <link rel="stylesheet" href="styles/app.css">\n'
+         '  <script src="https://cdn.tailwindcss.com"></script>\n'
+         '  ' + FONTS + '\n'
+         '  <link rel="stylesheet" href="../../../outside.css">\n'
+         '  <link rel="stylesheet" href="missing.css">\n'
+         '  <script src="js/app.js"></script>\n'
+         '  <style>.inline { margin: 0; }</style>\n'
+         '  <script>window.x = 1;</script>\n'
+         '</head>\n<body class="p-4">\n'
+         '  <img src="img/dot.png" alt="dot">\n'
+         '  <img src="https://example.com/a.png" alt="ext">\n'
+         '  <img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" alt="inline">\n'
+         '</body>\n</html>\n')
+DIRTY_REMOVED = ['https://cdn.tailwindcss.com', '../../../outside.css', 'missing.css', 'js/app.js']
+
+
+def dirty_mockup():
+    root = new_root()
+    src = os.path.join(root, 'mockups', 'v001', 'mockup.html')
+    write(src, DIRTY)
+    write(os.path.join(root, 'mockups', 'v001', 'styles', 'app.css'), CSS)
+    write(os.path.join(root, 'mockups', 'v001', 'img', 'dot.png'), png())
+    write(os.path.join(root, 'mockups', 'v001', 'js', 'app.js'), 'window.y = 2;\n')
+    write(os.path.join(os.path.dirname(root), 'outside.css'), '.outside { color: red; }\n')
+    r = render_mockup(src, root)
+    if r.returncode != 0 or r.stdout.strip() != 'wb-mockup-demo':
+        raise AssertionError(f"exit {r.returncode}, stdout {r.stdout!r}, stderr {r.stderr!r}")
+    return page(root, 'wb-mockup-demo')
+
+
+def case_mockup_inlines_css():
+    out = dirty_mockup()
+    if f'<style>{CSS}</style>' not in out:
+        return "no <style> holding the CSS text"
+    if 'styles/app.css' in out:
+        return "the local stylesheet link is still there"
+    return "" if '.outside' not in out else "the outside-root stylesheet was inlined"
+
+
+def case_mockup_inlines_png():
+    out = dirty_mockup()
+    m = re.search(r'<img src="data:image/png;base64,([A-Za-z0-9+/=]+)" alt="dot">', out)
+    if not m:
+        return "no data:image/png img"
+    return "" if base64.b64decode(m.group(1)) == png() else "the data: URL does not decode to the PNG"
+
+
+def case_mockup_removes():
+    out = dirty_mockup()
+    if 'cdn.tailwindcss.com"></script>' in out or '<script src' in out:
+        return "a script element with src is still there"
+    for ref in ('href="../../../outside.css"', 'href="missing.css"'):
+        if ref in out:
+            return f"{ref} still in the page"
+    start = out.index('<body class="p-4">') + len('<body class="p-4">')
+    if not out.startswith(banner(DIRTY_REMOVED), start):
+        return "the banner naming each removed reference is not directly after <body>"
+    return ""
+
+
+def case_mockup_keeps():
+    out = dirty_mockup()
+    if FONTS not in out:
+        return "the Google Fonts link is gone"
+    with open(BANNER, encoding='utf-8') as f:
+        fragment = f.read()
+    head, tail = fragment.split(REMOVED)
+    region = out[out.index(head):out.index(tail, out.index(head))]
+    if 'fonts.googleapis.com' in region:
+        return "the Google Fonts link is named in the banner"
+    keep = ['<style>.inline { margin: 0; }</style>', '<script>window.x = 1;</script>',
+            '<img src="https://example.com/a.png" alt="ext">',
+            '<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" alt="inline">',
+            '<!-- <link rel="stylesheet" href="commented.css"> -->']
+    missing = [k for k in keep if k not in out]
+    return f"changed: {missing}" if missing else ""
+
+
+def case_mockup_src_attr():
+    root = new_root()
+    src = os.path.join(root, 'm.html')
+    write(src, '<body>\n<img alt="src=foo" src="p.png">\n<img data-src="z" src=\'p.png\'>\n<img src=p.png>\n</body>\n')
+    write(os.path.join(root, 'p.png'), png())
+    r = render_mockup(src, root)
+    if r.returncode != 0:
+        return f"exit {r.returncode}, stderr {r.stderr!r}"
+    url = '"data:image/png;base64,' + base64.b64encode(png()).decode('ascii') + '"'
+    want = (f'<body>\n<img alt="src=foo" src={url}>\n<img data-src="z" src={url}>\n'
+            f'<img src={url}>\n</body>\n')
+    got = page(root, 'wb-mockup-demo')
+    return "" if got == want else f"page {got[:200]!r}"
+
+
+def case_mockup_clean():
+    root = new_root()
+    src = os.path.join(root, 'mockups', 'v001', 'mockup.html')
+    text = ('<!DOCTYPE html>\r\n<html>\r\n<head>\r\n  ' + FONTS + '\r\n  <style>.a { color: #000; }</style>\r\n'
+            '</head>\r\n<body>\r\n  <p class="a">hi</p>\r\n</body>\r\n</html>\r\n')
+    write(src, text)
+    r = render_mockup(src, root, slug='clean')
+    if r.returncode != 0 or r.stdout.strip() != 'wb-mockup-clean':
+        return f"exit {r.returncode}, stdout {r.stdout!r}, stderr {r.stderr!r}"
+    with open(os.path.join(root, '.context', 'artifacts', 'wb-mockup-clean', 'index.html'), 'rb') as f:
+        got = f.read()
+    return "" if got == text.encode('utf-8') else "a clean mockup is not byte-identical to its source"
+
+
+def case_mockup_no_body():
+    root = new_root()
+    src = os.path.join(root, 'm.html')
+    write(src, '<script src="//cdn.example/a.js"></script><p>x</p>\n')
+    r = render_mockup(src, root)
+    if r.returncode != 0:
+        return f"exit {r.returncode}, stderr {r.stderr!r}"
+    want = banner(['//cdn.example/a.js']) + '<p>x</p>\n'
+    return "" if page(root, 'wb-mockup-demo') == want else "the banner is not at offset 0"
+
+
+def case_mockup_exit():
+    root = new_root()
+    r = render_mockup(os.path.join(root, 'missing.html'), root)
+    if r.returncode != 2 or r.stdout or files_under(root):
+        return f"missing mockup: exit {r.returncode}, stdout {r.stdout!r}, stderr {r.stderr!r}"
+    root = new_root()
+    src = os.path.join(root, 'm.html')
+    write(src, '<link rel="stylesheet" href="big.css"><body></body>')
+    write(os.path.join(root, 'big.css'), 'a' * LIMIT)
+    r = render_mockup(src, root)
+    lines = r.stderr.splitlines()
+    if r.returncode != 1 or r.stdout or len(lines) != 1 or any(
+            f.startswith('.context') for f in files_under(root)):
+        return f"over 8 MB: exit {r.returncode}, stdout {r.stdout!r}, stderr {r.stderr!r}"
+    return ""
+
+
 cases = [
     ("valid render: name on stdout, only index.html, data round-trips", case_valid),
     ("plan-view.py | artifact-render.py dashboard - renders", case_pipeline),
@@ -354,6 +526,18 @@ cases = [
     ("each new view: a missing key, a wrong type, a bad enum, a null are refused", case_new_view_shapes),
     ("an empty findings[] and empty validation lists render", case_empty_lists),
     ("findings line: an int and a string render; a bool, float, list, null are refused", case_line_kinds),
+    ("mockup: a local stylesheet becomes an inline <style>, an outside-root one is not inlined",
+     case_mockup_inlines_css),
+    ("mockup: a local PNG becomes a data:image/png URL that decodes to the file", case_mockup_inlines_png),
+    ("mockup: Tailwind CDN, outside-root, missing and local-script references are removed and named "
+     "in a banner directly after <body>", case_mockup_removes),
+    ("mockup: the Google Fonts link, inline blocks, external and data: images and comments are kept",
+     case_mockup_keeps),
+    ("mockup: an img src is found by attribute, not inside another value; quoted or unquoted",
+     case_mockup_src_attr),
+    ("mockup: a clean mockup has no banner and is byte-identical to its source", case_mockup_clean),
+    ("mockup: with no <body> the banner goes at offset 0", case_mockup_no_body),
+    ("mockup: a missing mockup exits 2; a page over 8 MB exits 1 with no page", case_mockup_exit),
 ]
 INVALID_FIXTURES = {
     'directions': ('directions[0].fails_if', None),
