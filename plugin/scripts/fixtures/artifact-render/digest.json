@@ -1,0 +1,69 @@
+{
+  "date": "2026-12-15",
+  "pulse": "6 done since yesterday · 2 need your review (1 blocks others) · 5 for today · 1 blocked.",
+  "first_move": "Review #48 first: the cache-key fix blocks the release branch, and the change is small. Effort: sonnet / medium → /wb:review-pr #48",
+  "today": [
+    {
+      "rank": 1,
+      "item": "TB-2421 — combobox keyboard navigation and ARIA pattern",
+      "complexity": "Complex",
+      "model": "opus",
+      "effort": "high",
+      "fan_out": "no",
+      "bucket": "sprint P1"
+    },
+    {
+      "rank": 2,
+      "item": "#48 — fix stale cache keys after a settings change",
+      "complexity": "Moderate",
+      "model": "sonnet",
+      "effort": "medium",
+      "fan_out": "ok",
+      "bucket": "changes requested"
+    },
+    {
+      "rank": 3,
+      "item": "TB-2433 — retry the export job on a timeout",
+      "complexity": "Moderate",
+      "model": "sonnet",
+      "effort": "medium",
+      "fan_out": "ok",
+      "bucket": "ready"
+    },
+    {
+      "rank": 4,
+      "item": "Bump the lint config and fix the new warnings",
+      "complexity": "Trivial",
+      "model": "haiku",
+      "effort": "low",
+      "fan_out": "✅ batch",
+      "bucket": "ready"
+    },
+    {
+      "rank": 5,
+      "item": "Update the README for the new CLI flags",
+      "complexity": "Trivial",
+      "model": "haiku",
+      "effort": "low",
+      "fan_out": "✅ batch",
+      "bucket": "chore"
+    }
+  ],
+  "progress": [
+    "#44 / TB-2410 — paginate the audit log endpoint (merged)",
+    "a1b2c3d — remove the unused feature flag (pushed)"
+  ],
+  "needs_review": [
+    "#51 — date picker focus trap — the release branch waits on it → /wb:review-pr #51",
+    "#47 — awaiting others: the settings page refactor, approved once, one nudge due"
+  ],
+  "blocked": [
+    "TB-2440 — blocked on the staging database upgrade → unblocks when the platform team finishes the migration"
+  ],
+  "waves": [
+    "Free focus time today: 09:00–11:30 and 14:00–16:00",
+    "Wave 1 (window fresh): TB-2421, focused",
+    "Wave 2 (parallel fan-out): #48, TB-2433, the lint bump and the README update",
+    "Touch grass / window reset: around 13:30, near the 5h boundary"
+  ]
+}

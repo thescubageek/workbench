@@ -171,6 +171,7 @@ TEMPLATE_IDS = {
     'directions': ('topic', 'chosen-note', 'columns'),
     'validation': ('plan', 'banner', 'verdicts', 'issues'),
     'findings': ('target', 'counts', 'findings', 'clear'),
+    'digest': ('date', 'pulse', 'first-move', 'today', 'needs-review', 'progress', 'blocked', 'waves'),
 }
 
 
@@ -798,6 +799,8 @@ for view in NEW_VIEWS:
                   fixture_renders(view)))
     cases.append((f"fixture invalid-{view}.json: exit 1, one schema line naming {path}, no value",
                   fixture_refused(view, path, secret)))
+cases.append(("fixture digest.json renders the real template: name on stdout, data round-trips, ids present",
+              fixture_renders('digest')))
 
 PORTABILITY_RULES = [
     ('esm.sh', re.compile(r'esm\.sh')),
