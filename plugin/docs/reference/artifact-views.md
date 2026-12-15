@@ -69,7 +69,7 @@ reads those files into the page.
 
 ## The scripts
 
-Two scripts do the work. Later tasks ship them under `plugin/scripts/`. This is their contract:
+Two scripts do the work. They ship in `plugin/scripts/`. This is their contract:
 
 ```text
 plan-view.py <plan-dir>
@@ -84,9 +84,9 @@ artifact-render.py <view> <json-file|-> --slug <text> [--root <dir>]
 
 Both scripts need `python3`, version 3.9 or later.
 
-Call each script by the braced form `"${CLAUDE_PLUGIN_ROOT}/scripts/<name>"`. The harness
-substitutes the braced form when it loads the skill. The unbraced `$CLAUDE_PLUGIN_ROOT` is empty
-in the Bash tool.
+The skill that sends you here gives the scripts directory as an absolute path. In the blocks
+below, `<scripts>` stands for that path. Do not write `${CLAUDE_PLUGIN_ROOT}` in a command. The
+harness fills it in only in a skill body, and the Bash tool does not set it.
 
 ## Publish and embed
 
@@ -98,8 +98,8 @@ in the Bash tool.
 For the dashboard, steps 1 and 2 are one pipeline:
 
 ```bash
-"${CLAUDE_PLUGIN_ROOT}/scripts/plan-view.py" "docs/plans/<plan-dir>" \
-  | "${CLAUDE_PLUGIN_ROOT}/scripts/artifact-render.py" dashboard - --slug "<plan-dir>"
+"<scripts>/plan-view.py" "docs/plans/<plan-dir>" \
+  | "<scripts>/artifact-render.py" dashboard - --slug "<plan-dir>"
 ```
 
 The Bash tool runs this block in zsh. The pipeline's exit status is the renderer's. The renderer

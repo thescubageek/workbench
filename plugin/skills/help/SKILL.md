@@ -76,7 +76,8 @@ it names in full, in this session. Do not answer from the session-start summary 
 6. **Conductor sessions: the dashboard.** This item applies only in a session whose tool
    list has `mcp__conductor__PublishArtifact`, loaded or deferred. There, read
    [../../docs/reference/artifact-views.md](../../docs/reference/artifact-views.md) NOW and
-   publish the `dashboard` view for the plan in the report. Case A publishes nothing.
+   publish the `dashboard` view for the plan in the report. The scripts directory is
+   `${CLAUDE_PLUGIN_ROOT}/scripts`. Case A publishes nothing.
    In any other session, the report above is the complete output, word for word. Add no
    note about a dashboard, because headless runs and evals compare this output line by
    line, and a note there is a regression.
