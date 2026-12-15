@@ -1,0 +1,248 @@
+#!/usr/bin/env python3
+"""Contract test for scripts/plan-view.py, the plan dashboard parser.
+
+The dashboard's counts must equal the SessionStart hook's counts. The task patterns are
+extracted FROM THE HOOK at run time, never restated here, and each fixture is run through
+the hook itself so the comparison is against what the hook prints.
+
+Fixtures are built in a temp directory, never kept as markdown on disk, where lint would
+scan them.
+"""
+import glob
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
+HOOK = os.path.join(ROOT, 'plugin/hooks/wb-prime.sh')
+SCRIPT = os.path.join(ROOT, 'plugin/scripts/plan-view.py')
+COUNT = os.path.join(ROOT, 'plugin/scripts/count')
+
+hook_src = open(HOOK, encoding='utf-8').read()
+pats = re.findall(r"^(?:done_n|left_n)=\$\(count '([^']*)'", hook_src, re.M)
+if len(pats) < 2:
+    print("  ✗ fewer than 2 task patterns found in wb-prime.sh — has the hook moved?")
+    sys.exit(1)
+print(f"  patterns extracted from wb-prime.sh: {len(pats)}")
+for p in pats:
+    print(f"    {p}")
+
+WORK = tempfile.mkdtemp(prefix='test-plan-view.')
+FM = "---\nstatus: in-progress\ncurrent_phase: 1\n---\n\n"
+
+
+def run_view(plan_dir, direct=False):
+    cmd = [SCRIPT, plan_dir] if direct else [sys.executable, '-I', SCRIPT, plan_dir]
+    r = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8')
+    data = json.loads(r.stdout) if r.returncode == 0 else None
+    return r, data
+
+
+def run_hook(cwd):
+    r = subprocess.run(['bash', HOOK], cwd=cwd, capture_output=True, text=True,
+                       input='{"hook_event_name":"SessionStart","source":"startup"}')
+    m = re.search(r'^Position: phase (.*), (\d+) of (\d+) tasks done\.$', r.stdout, re.M)
+    return (m.group(1), int(m.group(2)), int(m.group(3))) if m else None
+
+
+def fixture(name, body, direct=False):
+    cwd = os.path.join(WORK, name)
+    plan = os.path.join(cwd, 'docs', 'plans', '2026-01-01-' + name)
+    os.makedirs(plan)
+    with open(os.path.join(plan, 'tasks.md'), 'w', encoding='utf-8') as f:
+        f.write(body)
+    r, data = run_view(plan, direct)
+    if data is None:
+        return None, f"plan-view exit {r.returncode}: {r.stderr.strip()}"
+    pos = run_hook(cwd)
+    if pos is None:
+        return None, "hook printed no Position line"
+    p, d, t = pos
+    n_tasks = sum(len(ph['tasks']) for ph in data['phases'])
+    want_phase = None if p == '?' else p.rstrip()
+    problems = []
+    if data['counts'] != {'done': d, 'open': t - d}:
+        problems.append(f"counts {data['counts']} != hook {d} of {t}")
+    if n_tasks != t:
+        problems.append(f"{n_tasks} tasks in phases != hook total {t}")
+    if data['current_phase'] != want_phase:
+        problems.append(f"current_phase {data['current_phase']!r} != hook {p!r}")
+    return data, "; ".join(problems)
+
+
+def tasks_of(data):
+    return {t['id']: t for ph in data['phases'] for t in ph['tasks']}
+
+
+def case_basic():
+    body = FM + (
+        "## Planning Phase\n\n- [x] **PLAN-1** — research\n\n"
+        "## Phase 1: A\n\n- [x] **P1-T1** — one\n- [ ] **P1-T2** — two\n\n"
+        "## Phase 2: B\n\n- [ ] **P2-T1** — three\n- [ ] not a task\n")
+    data, err = fixture('basic', body, direct=True)
+    if err:
+        return err
+    got = [(ph['heading'], [t['id'] for t in ph['tasks']]) for ph in data['phases']]
+    want = [('Planning Phase', ['PLAN-1']), ('Phase 1: A', ['P1-T1', 'P1-T2']), ('Phase 2: B', ['P2-T1'])]
+    if got != want:
+        return f"phases {got}"
+    if data['plan'] != '2026-01-01-basic' or data['counts'] != {'done': 2, 'open': 2}:
+        return f"plan {data['plan']!r} counts {data['counts']}"
+    return ""
+
+
+def case_ungrouped():
+    body = FM + "- [ ] **P0-T1** — early\n\n## Phase 1: A\n\n- [ ] **P1-T1** — one\n"
+    data, err = fixture('ungrouped', body)
+    if err:
+        return err
+    heads = [(ph['heading'], [t['id'] for t in ph['tasks']]) for ph in data['phases']]
+    return "" if heads == [('Ungrouped', ['P0-T1']), ('Phase 1: A', ['P1-T1'])] else f"phases {heads}"
+
+
+def case_impl_phases():
+    body = FM + ("## Phase 1: A\n\n- [x] **P1-T1** — one\n\n## Implementation Phases\n\n"
+                 "- [ ] **P1-T2** — two\n\n## Phase 2: B\n\n- [ ] **P2-T1** — three\n")
+    data, err = fixture('implphases', body)
+    if err:
+        return err
+    heads = [(ph['heading'], [t['id'] for t in ph['tasks']]) for ph in data['phases']]
+    want = [('Phase 1: A', ['P1-T1', 'P1-T2']), ('Phase 2: B', ['P2-T1'])]
+    return "" if heads == want else f"phases {heads}"
+
+
+def case_continuations():
+    body = FM + ("## Phase 1: A\n\n"
+                 "- [ ] **P1-T1** — one\n      a\n"
+                 "- [ ] **P1-T2** — two\n      a\n      b\n"
+                 "- [ ] **P1-T3** — three\n      a\n      b\n      c\n")
+    data, err = fixture('continuations', body)
+    if err:
+        return err
+    t = tasks_of(data)
+    got = (t['P1-T1']['text'], t['P1-T2']['text'], t['P1-T3']['text'])
+    return "" if got == ('one a', 'two a b', 'three a b c') else f"texts {got}"
+
+
+def case_continuation_ends():
+    body = FM + ("## Phase 1: A\n\n"
+                 "- [ ] **P1-T1** — one\n      a\n\n      orphan\n"
+                 "- [ ] **P1-T2** — two\n      b\n- [ ] **P1-T3** — three\n")
+    data, err = fixture('contends', body)
+    if err:
+        return err
+    t = tasks_of(data)
+    got = (t['P1-T1']['text'], t['P1-T2']['text'], t['P1-T3']['text'])
+    return "" if got == ('one a', 'two b', 'three') else f"texts {got}"
+
+
+def case_digitless():
+    body = FM + "## Phase 1: A\n\n- [ ] **ABC** — x\n- [ ] **P1-T1** — one\n"
+    data, err = fixture('digitless', body)
+    if err:
+        return err
+    ids = list(tasks_of(data))
+    return "" if ids == ['P1-T1'] and data['counts'] == {'done': 0, 'open': 1} else f"ids {ids} counts {data['counts']}"
+
+
+def case_upper_x():
+    body = FM + "## Phase 1: A\n\n- [X] **P1-T1** — x\n- [ ] **P1-T2** — two\n"
+    data, err = fixture('upperx', body)
+    if err:
+        return err
+    ids = list(tasks_of(data))
+    return "" if ids == ['P1-T2'] and data['counts'] == {'done': 0, 'open': 1} else f"ids {ids} counts {data['counts']}"
+
+
+def case_completed():
+    body = FM + ("## Phase 1: A\n\n- [x] **P1-T1** — one\n      more (completed 2026-12-15 13:37)\n"
+                 "- [ ] **P1-T2** — two\n")
+    data, err = fixture('completed', body)
+    if err:
+        return err
+    t = tasks_of(data)
+    got = (t['P1-T1']['text'], t['P1-T1']['completed'], t['P1-T1']['done'],
+           t['P1-T2']['completed'], t['P1-T2']['done'])
+    return "" if got == ('one more', '2026-12-15 13:37', True, None, False) else f"got {got}"
+
+
+def case_current_phase():
+    early = "---\nstatus: in-progress\ncurrent_phase: 2  \n---\n\n## Phase 1: A\n\n- [ ] **P1-T1** — one\n"
+    data, err = fixture('phase-early', early)
+    if err:
+        return err
+    if data['current_phase'] != '2':
+        return f"lines 1-30: current_phase {data['current_phase']!r}"
+    late = "---\nstatus: in-progress\n---\n" + "\n" * 27 + "current_phase: 3\n\n- [ ] **P1-T1** — one\n"
+    data, err = fixture('phase-late', late)
+    if err:
+        return err
+    return "" if data['current_phase'] is None else f"line 31: current_phase {data['current_phase']!r}"
+
+
+def case_exit2():
+    missing = os.path.join(WORK, 'no-such-plan')
+    empty = os.path.join(WORK, 'empty-plan')
+    os.makedirs(empty)
+    for d in (missing, empty):
+        r, _ = run_view(d)
+        lines = r.stderr.splitlines()
+        if r.returncode != 2 or len(lines) != 1 or not lines[0].startswith('plan-view:') or r.stdout:
+            return f"{os.path.basename(d)}: exit {r.returncode}, stderr {r.stderr!r}"
+    return ""
+
+
+cases = [
+    ("hook-count parity: Planning Phase, Phase 1, Phase 2", case_basic),
+    ("a task before any phase heading goes to Ungrouped, first", case_ungrouped),
+    ("## Implementation Phases does not start a phase", case_impl_phases),
+    ("one, two and three continuation lines join into text", case_continuations),
+    ("a continuation ends at a blank line and at the next task", case_continuation_ends),
+    ("a digit-less ID is not a task", case_digitless),
+    ("- [X] (uppercase) is not counted", case_upper_x),
+    ("(completed ...) moves from text to completed", case_completed),
+    ("current_phase from lines 1-30 only", case_current_phase),
+    ("exit 2 with one plan-view: line for a missing dir or tasks.md", case_exit2),
+]
+
+bad = 0
+total = 0
+try:
+    for why, fn in cases:
+        total += 1
+        try:
+            err = fn()
+        except Exception as e:
+            err = f"{type(e).__name__}: {e}"
+        if err:
+            bad += 1
+        print(f"  {'✓' if not err else '✗'} {why}{'  — ' + err if err else ''}")
+
+    plans = sorted(glob.glob(os.path.join(ROOT, 'docs/plans/*/tasks.md')))
+    if not plans:
+        print("  ⊘ skip: no plans under docs/plans")
+    else:
+        total += 1
+        errs = []
+        for tf in plans:
+            r, data = run_view(os.path.dirname(tf))
+            if data is None:
+                errs.append(f"{tf}: exit {r.returncode}")
+                continue
+            want = [int(subprocess.run([COUNT, p, tf], capture_output=True, text=True).stdout) for p in pats]
+            got = [data['counts']['done'], data['counts']['open']]
+            if got != want:
+                errs.append(f"{os.path.basename(os.path.dirname(tf))}: {got} != {want}")
+        if errs:
+            bad += 1
+        print(f"  {'✓' if not errs else '✗'} real plans: counts match count on {len(plans)} tasks.md"
+              f"{'  — ' + '; '.join(errs) if errs else ''}")
+finally:
+    shutil.rmtree(WORK, ignore_errors=True)
+
+print(f"\ntest-plan-view: {total - bad}/{total} — {'PASS' if not bad else 'FAIL'}")
+sys.exit(1 if bad else 0)
