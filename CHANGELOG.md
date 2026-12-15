@@ -11,6 +11,63 @@ requires `shellcheck` and `python3` and fails loudly without them. A contributor
 the checks at 2.1.0 cannot at 3.0.0 without installing two tools, and no reading of "removed or
 renamed stages" would have warned them.
 
+## [4.2.0] — 2026-12-15
+
+In a Conductor session, seven stages now publish an artifact view. A view is one extra embed line
+after the stage's completion line. The markdown documents stay the source of truth: a view never
+gates a step, approves a change or records status. No stage was added or removed.
+
+### Added
+
+- **`plugin/docs/reference/artifact-views.md`** is the one rule doc for views. It gives the
+  presence check: a view applies only in a session whose tool list has
+  `mcp__conductor__PublishArtifact`. It gives the gap line, `View not published: <reason>`,
+  printed when the tool is present but `python3` is missing, a script exits non-zero, or the
+  publish fails. It also gives the page directories
+  (`.context/artifacts/wb-<view>-<slug>/index.html`), the template contract and each view's
+  schema.
+- **`plugin/scripts/plan-view.py <plan-dir>`** prints a plan's dashboard JSON from the checkboxes
+  and frontmatter: phases and tasks, counts, document statuses, Intent and journal.
+- **`plugin/scripts/artifact-render.py <view> <json|-> --slug <s>`** checks a view's JSON against
+  its schema and writes the page from a fixed template in `plugin/scripts/artifact-templates/`.
+  Mockup mode inlines local stylesheets and images, removes scripts and disallowed external tags,
+  and names each removal in a banner.
+- **Six views, by stage.** `/wb:help` publishes the plan dashboard. `explore-design` publishes
+  its directions side by side. `validate-execution` publishes its report. `adversarial-review`
+  publishes its findings (verify-only mode publishes nothing). `create-mockup` and
+  `mockup-iteration`, with its "show mockup" command, publish the mockup. `daily-digest`
+  publishes the day board.
+- **The digest view refuses PHI.** Its schema is strict, and the renderer scans every value, key
+  and the slug with the PHI patterns from `daily-digest/sources.md`. A match exits 1, prints no
+  matched text and writes no page.
+- Contract tests `test-plan-view` and `test-artifact-render`, both run by `check`.
+
+### Changed
+
+- Six stages' `allowed-tools` gain `mcp__conductor__PublishArtifact`. `daily-digest` declares
+  no `allowed-tools`, so it needs no change.
+- The four stages with an output-discipline line now allow the one embed line.
+- The root README lists the new reference doc and scripts.
+
+### Not changed, deliberately
+
+- **The Claude Code built-in artifact surface is deferred.** This version publishes to Conductor
+  only. The surface table in `artifact-views.md` is the one place a later version adds it.
+- **The digest board stays local.** It publishes only to Conductor, whose pages stay in the
+  workspace's `.context/artifacts/`. It never goes to a surface that uploads the page.
+- **Sessions without the Conductor tool.** In a plain terminal, `claude -p` or the eval harness,
+  every stage writes its output word for word as at 4.1.0, with no note about a skipped view.
+- **No new requirement.** `check` has required `python3` since 3.0.0. At run time, a missing
+  `python3` prints the gap line and the stage continues.
+
+### Migration
+
+None. Update the plugin and restart:
+
+```bash
+claude plugin update wb@thescubageek-workbench
+```
+
 ## [4.1.0] — 2026-12-03
 
 `daily-digest` now reads Jira comments and @mentions that are addressed to you. No stage was
