@@ -2,7 +2,7 @@
 name: explore-design
 description: Optional facilitated architecture stage between research and design. Airs the alternatives, runs the trade-off discussion, and converges only on explicit approval — recording the decision at the top of a thoughts/ document for create-design to formalize. Use when research surfaced more than one viable approach and the choice has not been made. Never writes design.md.
 argument-hint: "[project-directory] [decision-topic]"
-allowed-tools: Read, Write, Edit, Glob, Grep, Bash
+allowed-tools: Read, Write, Edit, Glob, Grep, Bash, mcp__conductor__PublishArtifact
 ---
 
 # Explore Design Options
@@ -21,7 +21,7 @@ directory are gated, and that the fix is to allow the read once or to relaunch w
 
 This stage needs from you: reactions to the directions as they are drafted, and an explicit approval of one before anything is recorded.
 
-**Output discipline**: act on barriers silently; don't restate the plan between steps; emit only the artifact and a one-line completion summary.
+**Output discipline**: act on barriers silently; don't restate the plan between steps; emit only the artifact and a one-line completion summary. In a Conductor session, Step 7's embed line follows the summary.
 
 ## Model Self-Check (do this FIRST)
 
@@ -179,6 +179,16 @@ that approval, the direction is out of bounds. Return to Step 4.
 ### Step 7: Confirm Completion
 
 Read [templates/completion-message.md](templates/completion-message.md) NOW and present it.
+
+**Conductor sessions: the directions view.** This paragraph applies only in a session whose
+tool list has `mcp__conductor__PublishArtifact`, loaded or deferred. There, after the
+completion message, read
+[../../docs/reference/artifact-views.md](../../docs/reference/artifact-views.md) NOW and
+publish the `directions` view from the exploration document. The slug is the plan directory
+name. The scripts directory is `${CLAUDE_PLUGIN_ROOT}/scripts`.
+In any other session, the completion message is the complete output, word for word. Add no
+note about a view, because headless runs and evals compare this output line by line, and a
+note there is a regression.
 
 ## Important Notes
 

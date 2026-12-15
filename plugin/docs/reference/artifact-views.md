@@ -105,6 +105,15 @@ For the dashboard, steps 1 and 2 are one pipeline:
 The Bash tool runs this block in zsh. The pipeline's exit status is the renderer's. The renderer
 fails on empty input, so a failed parser still gives a non-zero exit.
 
+For a stage view, pass the JSON in a quoted here-document. The quoted delimiter stops the shell
+from expanding anything in the JSON.
+
+```bash
+cat <<'WB_VIEW_JSON' | "<scripts>/artifact-render.py" "<view>" - --slug "<slug>"
+<the view's JSON>
+WB_VIEW_JSON
+```
+
 Shell rules for a fenced `bash` block in a shipped doc:
 
 - Do not use `PIPESTATUS`. zsh does not have it.

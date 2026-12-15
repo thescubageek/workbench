@@ -2,7 +2,7 @@
 name: adversarial-review
 description: Adversarial code review — assume the change is broken and hunt for how, then verify every finding before reporting. Serves any PR, branch or path: it reads, reports and fetches at most one remote-tracking ref, and writes and stages a remediation plan only for the current checkout. Needs `gh` present and authenticated. Sizes its own fan-out from what the diff touches, wraps the built-in /code-review for breadth, and injects named domain-expert lenses it does not have. Use when the user says "adversarial review", "review adversarially", "hunt for bugs in this branch", "review as a principal <domain> engineer", names expert lenses to review under, or asks whether another session's findings are accurate.
 argument-hint: "[<pr#>|<branch>|<path>] [--effort=<low|medium|high|xhigh|max>] [--plan=<dir>]"
-allowed-tools: Read, Write, Glob, Grep, Bash, Task, Skill, ReportFindings
+allowed-tools: Read, Write, Glob, Grep, Bash, Task, Skill, ReportFindings, mcp__conductor__PublishArtifact
 ---
 
 # Adversarial Review
@@ -21,8 +21,8 @@ project, so a read can be refused. Say which file was refused, that reads outsid
 directory are gated, and that the fix is to allow the read once or to relaunch with
 `--add-dir <plugin-path>`. Do not route around a refusal with `cat`.
 
-**Output discipline**: emit the reconnaissance summary, the findings, and nothing else. Do not
-narrate the steps.
+**Output discipline**: emit the reconnaissance summary and the findings. In a Conductor
+session, also emit Step 7's embed line. Emit nothing else, and do not narrate the steps.
 
 **Model & effort (gate check)**: on entry, consult the `model-help` skill in gate mode for the
 model and effort of this phase. The main session resolves, sizes and synthesizes, and the agents
@@ -346,6 +346,18 @@ it. Report missing coverage as a finding rather than proving it.
 
 Read [templates.md](templates.md) NOW. Emit `ReportFindings` once, ranked most-severe first, then
 the one-line restatement, then "Checked and clear" if there is anything factual to put in it.
+
+**Conductor sessions: the findings view.** This paragraph applies only in a session whose
+tool list has `mcp__conductor__PublishArtifact`, loaded or deferred. There, after the
+restatement and "Checked and clear", read
+[../../docs/reference/artifact-views.md](../../docs/reference/artifact-views.md) NOW and
+publish the `findings` view from the `ReportFindings` call and the clear lines. The slug is
+the review target as Step 1 resolved it: `pr-<number>` for a pull request, otherwise the
+branch name or the path. Verify-only mode publishes nothing. The scripts directory is
+`${CLAUDE_PLUGIN_ROOT}/scripts`.
+In any other session, the findings and the restatement are the complete output, word for
+word. Add no note about a view, because headless runs and evals compare this output line by
+line, and a note there is a regression.
 
 **Every reported finding carries a concrete failure scenario.** A candidate that reached this step
 without one was never verified — drop it rather than reporting it with a lower verdict.
