@@ -80,6 +80,11 @@ artifact-render.py <view> <json-file|-> --slug <text> [--root <dir>]
   exit 0  prints the page directory name (PublishArtifact's `directory` argument)
   exit 1  input refused (schema, size or PHI); one stderr line names the reason and field path, never the value
   exit 2  cannot run (unknown view, missing template, unreadable input)
+
+artifact-render.py mockup <mockup.html> --slug <text> [--root <dir>]
+  exit 0  prints the page directory name
+  exit 1  the page is over 8 MB
+  exit 2  cannot run (usage, empty slug, the mockup unreadable, the banner fragment missing or without its marker)
 ```
 
 Both scripts need `python3`, version 3.9 or later.
@@ -274,3 +279,38 @@ Field rules:
 
 **Built from**: the `ReportFindings` call (`plugin/skills/adversarial-review/templates.md:70-85`)
 and the "Checked and clear" lines.
+
+### mockup
+
+**Where**: `/wb:create-mockup`, at Step 7, after the Playwright screenshot is shown and before
+the wait for feedback. `/wb:mockup-iteration`, after a new version's screenshot (On Version
+Request, item 9) and in "show mockup" (item 4).
+
+**Slug**: the plan directory name, so each new version publishes a new version of one artifact.
+
+**Surface rule**: Conductor in this version. The built-in surface allows the Tailwind CDN, so a
+later version can show these mockups in full. Even then, the page is never uploaded without the
+user's yes.
+
+**Input**: the version's own `mockup.html`, not JSON. Run the command from the project root.
+`--root` defaults to the current directory, and local paths must stay inside it.
+
+```bash
+"<scripts>/artifact-render.py" mockup "<plan-dir-path>/mockups/v<NNN>/mockup.html" --slug "<plan-dir>"
+```
+
+**What the render changes**:
+
+- A local stylesheet becomes an inline `<style>`.
+- A local image becomes a `data:` URL.
+- An external script or link is removed. The kept hosts are `esm.sh`, `fonts.googleapis.com`
+  and `fonts.gstatic.com`.
+- A local script is removed. So is a local file that is missing or outside the project root.
+- Each removed reference is named in the banner.
+
+**The banner**: a strip fixed to the bottom of the page. It lists each removed reference. A
+mockup with nothing removed gets no banner.
+
+**Fidelity**: the Playwright screenshot stays the fidelity record. The view does not replace
+Step 7 of `create-mockup`. A Tailwind mockup shows without Tailwind in Conductor (design A4,
+still pending a person's look at the probe).
