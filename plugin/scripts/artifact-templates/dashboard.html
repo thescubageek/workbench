@@ -2,9 +2,125 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="conductor-embed-aspect" content="16:9">
 <title>Plan dashboard</title>
+<style>
+  body { margin: 0; padding: 18px 22px; font-family: var(--font-sans, system-ui, sans-serif); font-size: 13px; color: var(--foreground, #111827); background: var(--background, #fff); }
+  header { margin-bottom: 14px; }
+  h1 { font-size: 17px; margin: 0 0 4px; font-family: var(--font-mono, ui-monospace, monospace); word-break: break-all; }
+  .sub { color: var(--muted-foreground, #6b7280); font-size: 12px; }
+  .overall { display: flex; align-items: center; gap: 12px; margin-top: 8px; }
+  .big { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .bar { flex: 1; height: 8px; border-radius: 4px; background: color-mix(in oklab, var(--border, #d0d4da) 60%, transparent); overflow: hidden; }
+  .bar.small { flex: 0 0 80px; height: 6px; }
+  .bar > i { display: block; height: 100%; background: var(--success, #16a34a); }
+  .grid { display: grid; grid-template-columns: 2fr 1fr; gap: 14px; }
+  .side { display: grid; gap: 14px; align-content: start; }
+  .card { background: var(--card, #fff); border: 1px solid var(--border, #d0d4da); border-radius: var(--radius, 8px); padding: 12px 14px; min-width: 0; }
+  .card h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted-foreground, #6b7280); margin: 0 0 10px; }
+  .scroll { max-height: 520px; overflow: auto; }
+  details { border-top: 1px dashed var(--border, #d0d4da); padding: 6px 0; }
+  details:first-child { border-top: 0; }
+  summary { display: flex; align-items: center; gap: 10px; cursor: pointer; font-weight: 600; }
+  summary::before { content: '▸'; color: var(--muted-foreground, #6b7280); }
+  details[open] > summary::before { content: '▾'; }
+  summary .h { flex: 1; min-width: 0; }
+  .count { font-size: 12px; font-weight: 400; font-variant-numeric: tabular-nums; color: var(--muted-foreground, #6b7280); }
+  ul { list-style: none; padding: 0; margin: 0; }
+  ul.tasks { margin: 6px 0 2px 4px; }
+  ul.tasks li { display: grid; grid-template-columns: 16px 64px 1fr; gap: 6px; padding: 3px 0; }
+  .mark.done { color: var(--success, #16a34a); }
+  .mark.open { color: var(--warning, #d97706); }
+  .id { font-family: var(--font-mono, ui-monospace, monospace); font-size: 12px; }
+  .stamp { display: block; font-size: 11px; color: var(--muted-foreground, #6b7280); }
+  .chip { display: inline-block; font-size: 11px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--border, #d0d4da); font-family: var(--font-mono, ui-monospace, monospace); white-space: nowrap; }
+  .chip.ok { color: var(--success, #16a34a); border-color: color-mix(in oklab, var(--success, #16a34a) 50%, transparent); }
+  .chip.warn { color: var(--warning, #d97706); border-color: color-mix(in oklab, var(--warning, #d97706) 50%, transparent); }
+  .chip.bad { color: var(--destructive, #dc2626); border-color: color-mix(in oklab, var(--destructive, #dc2626) 50%, transparent); }
+  .chip.none { color: var(--muted-foreground, #6b7280); }
+  .docs { display: flex; gap: 6px; flex-wrap: wrap; }
+  .goal { margin: 0 0 8px; }
+  .note { font-size: 12px; color: var(--muted-foreground, #6b7280); }
+  ul.rows li { padding: 4px 0; font-size: 12px; }
+  ul.rows .chip { margin-right: 6px; }
+</style>
 </head>
 <body>
+<header>
+  <h1 id="plan"></h1>
+  <div class="sub" id="phase"></div>
+  <div class="overall"><span class="big" id="pct"></span><div class="bar"><i id="pbar"></i></div><span class="sub" id="frac"></span></div>
+</header>
+<div class="grid">
+  <section class="card"><h2>Phases</h2><div class="scroll" id="phases"></div></section>
+  <div class="side">
+    <section class="card"><h2>Documents</h2><div class="docs" id="docs"></div></section>
+    <section class="card"><h2>Intent</h2><div id="intent"></div></section>
+    <section class="card"><h2>Journal</h2><ul class="rows" id="journal"></ul></section>
+  </div>
+</div>
 <script type="application/json" id="wb-data">/*WB-DATA*/</script>
+<script>
+  const d = JSON.parse(document.getElementById('wb-data').textContent);
+  const $ = (id) => document.getElementById(id);
+  const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+  const bar = (n, total, cls) => { const b = el('div', cls ? 'bar ' + cls : 'bar'); const i = el('i'); i.style.width = (total ? Math.round(100 * n / total) : 0) + '%'; b.append(i); return b; };
+
+  const total = d.counts.done + d.counts.open;
+  const pct = total ? Math.round(100 * d.counts.done / total) : 0;
+  $('plan').textContent = d.plan;
+  $('phase').textContent = 'Current phase: ' + (d.current_phase == null ? 'none' : d.current_phase);
+  $('pct').textContent = pct + '%';
+  $('pbar').style.width = pct + '%';
+  $('frac').textContent = d.counts.done + ' of ' + total + ' tasks done';
+
+  for (const p of d.phases) {
+    const n = p.tasks.filter(t => t.done).length;
+    const det = el('details');
+    det.open = n < p.tasks.length;
+    const sum = el('summary');
+    sum.append(el('span', 'h', p.heading), el('span', 'count', n + '/' + p.tasks.length), bar(n, p.tasks.length, 'small'));
+    const ul = el('ul', 'tasks');
+    for (const t of p.tasks) {
+      const li = el('li');
+      const body = el('span', null, t.text);
+      if (t.completed) body.append(el('span', 'stamp', 'completed ' + t.completed));
+      li.append(el('span', 'mark ' + (t.done ? 'done' : 'open'), t.done ? '✓' : '○'), el('span', 'id', t.id), body);
+      ul.append(li);
+    }
+    det.append(sum, ul);
+    $('phases').append(det);
+  }
+  if (!d.phases.length) $('phases').append(el('div', 'note', 'No tasks found.'));
+
+  for (const k of ['research', 'design', 'tasks']) {
+    const v = d.docs[k];
+    const cls = v == null ? 'bad' : (['complete', 'approved', 'completed'].includes(v) ? 'ok' : 'warn');
+    $('docs').append(el('span', 'chip ' + cls, k + '.md: ' + (v == null ? 'missing' : v)));
+  }
+
+  if (d.intent.goal == null && !d.intent.statements.length) {
+    $('intent').append(el('div', 'note', 'This plan has no Intent section.'));
+  } else {
+    $('intent').append(el('p', 'goal', 'Goal: ' + (d.intent.goal == null ? 'none' : d.intent.goal)));
+    const ul = el('ul', 'rows');
+    for (const s of d.intent.statements) {
+      const li = el('li');
+      const cls = { PASS: 'ok', FAIL: 'bad', DEFERRED: 'warn' }[s.verdict] || 'none';
+      li.append(el('span', 'chip ' + cls, s.verdict ? s.verdict + (s.verdict_date ? ' ' + s.verdict_date : '') : 'none'), el('span', 'id', s.id), ' ' + s.text);
+      ul.append(li);
+    }
+    $('intent').append(ul);
+  }
+
+  for (const j of d.journal) {
+    const li = el('li');
+    li.append(el('span', 'chip ' + (j.state === 'open' ? 'warn' : j.state === 'closed' ? 'ok' : 'none'), j.state || 'none'));
+    if (j.time) li.append(el('span', 'sub', j.time + ' '));
+    li.append(j.label);
+    $('journal').append(li);
+  }
+  if (!d.journal.length) $('journal').append(el('li', 'note', 'No journal entries.'));
+</script>
 </body>
 </html>

@@ -7,6 +7,7 @@ here, not kept as fixture files.
 import copy
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -15,6 +16,7 @@ import tempfile
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
 SCRIPT = os.path.join(ROOT, 'plugin/scripts/artifact-render.py')
 PLAN_VIEW = os.path.join(ROOT, 'plugin/scripts/plan-view.py')
+TEMPLATES = os.path.join(ROOT, 'plugin/scripts/artifact-templates')
 LIMIT = 8 * 1024 * 1024
 OPEN_TAG = '<script type="application/json" id="wb-data">'
 
@@ -242,6 +244,78 @@ cases = [
     ("a second render of the same name replaces index.html", case_second_render),
     ("exit 2: unknown view, missing input file, empty slug", case_exit2),
 ]
+
+PORTABILITY_RULES = [
+    ('esm.sh', re.compile(r'esm\.sh')),
+    ('conductor import', re.compile(r"""from\s*["']conductor["']|import\s*\(\s*["']conductor["']\s*\)""")),
+    ('artifact.data', re.compile(r'artifact\.data')),
+    ('innerHTML', re.compile(r'innerHTML|outerHTML|insertAdjacentHTML')),
+    ('http URL', re.compile(r'https?://')),
+    ('protocol-relative URL', re.compile(r"""(?:\b(?:src|href)\s*=\s*|\burl\(\s*)["']?//""")),
+]
+
+
+def portability_violations(text):
+    def line(i):
+        return text.count('\n', 0, i) + 1
+    found = [(rule, line(m.start())) for rule, rx in PORTABILITY_RULES for m in rx.finditer(text)]
+    for m in re.finditer(r'\bvar\(', text):
+        depth, comma, i = 1, False, m.end()
+        while i < len(text) and depth:
+            c = text[i]
+            depth += (c == '(') - (c == ')')
+            comma = comma or (c == ',' and depth == 1)
+            i += 1
+        if not comma:
+            found.append(('var fallback', line(m.start())))
+    return sorted(found, key=lambda f: f[1])
+
+
+def template_case(path):
+    def run():
+        with open(path, encoding='utf-8') as f:
+            found = portability_violations(f.read())
+        return '; '.join(f"{rule} at line {line}" for rule, line in found)
+    return run
+
+
+def planted_case(rule, text):
+    def run():
+        found = [r for r, _ in portability_violations(text)]
+        return "" if found == [rule] else f"found {found}"
+    return run
+
+
+PLANTED = [
+    ('esm.sh', 'import x from "esm.sh/x";'),
+    ('conductor import', 'import { a } from "conductor";'),
+    ('conductor import', "import { a } from 'conductor';"),
+    ('conductor import', 'const c = await import("conductor");'),
+    ('artifact.data', 'const d = artifact.data;'),
+    ('innerHTML', 'el.innerHTML = s;'),
+    ('innerHTML', 'el.outerHTML = s;'),
+    ('innerHTML', "el.insertAdjacentHTML('beforeend', s);"),
+    ('http URL', '<a title="x">http://example.com</a>'),
+    ('http URL', '<link rel="stylesheet" href="https://cdn.example/a.css">'),
+    ('protocol-relative URL', '<script src="//cdn.example/a.js"></script>'),
+    ('protocol-relative URL', "<a href='//cdn.example/'>x</a>"),
+    ('protocol-relative URL', 'body { background: url(//cdn.example/a.png); }'),
+    ('var fallback', 'a { color: var(--a); }'),
+    ('var fallback', 'a { color: var(--a, var(--b)); }'),
+]
+CLEAN = ('a { color: var(--a, var(--b, #fff)); margin: var(--m, calc(1px + 2px)); }\n'
+         '<img src="a.png"><a href="#x">x</a>\nel.textContent = "// not a URL";')
+
+if os.path.isdir(TEMPLATES) and os.listdir(TEMPLATES):
+    for name in sorted(os.listdir(TEMPLATES)):
+        cases.append((f"template {name}: passes the static portability check",
+                      template_case(os.path.join(TEMPLATES, name))))
+else:
+    cases.append(("artifact-templates/ has at least one file", lambda: "no template files"))
+for rule, text in PLANTED:
+    cases.append((f"planted {rule}: {text!r} is caught", planted_case(rule, text)))
+cases.append(("a clean string with nested var() fallbacks passes", lambda: '; '.join(
+    f"{r} at line {n}" for r, n in portability_violations(CLEAN))))
 
 bad = 0
 try:
