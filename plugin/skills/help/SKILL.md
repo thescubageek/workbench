@@ -73,10 +73,13 @@ it names in full, in this session. Do not answer from the session-start summary 
      Report the other gaps as usual. Then render the requested topic.
    - **Case C, an active plan with an Intent section**: the full report, then the requested
      topic.
-6. **Dashboard view.** Only when `mcp__conductor__PublishArtifact` is in your tool list,
-   loaded or deferred. Otherwise skip this item and say nothing about it. Read
+6. **Conductor sessions: the dashboard.** This item applies only in a session whose tool
+   list has `mcp__conductor__PublishArtifact`, loaded or deferred. There, read
    [../../docs/reference/artifact-views.md](../../docs/reference/artifact-views.md) NOW and
    publish the `dashboard` view for the plan in the report. Case A publishes nothing.
+   In any other session, the report above is the complete output, word for word. Add no
+   note about a dashboard, because headless runs and evals compare this output line by
+   line, and a note there is a regression.
 
 **Which output a request gets.** "Where am I", "what's next", "what does the next stage need",
 or a bare `/wb:help` in a repository with an active plan gets the full report. A question
