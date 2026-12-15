@@ -49,12 +49,18 @@ def run_hook(cwd):
     return (m.group(1), int(m.group(2)), int(m.group(3))) if m else None
 
 
-def fixture(name, body, direct=False):
+def hook_out(cwd):
+    return subprocess.run(['bash', HOOK], cwd=cwd, capture_output=True, text=True,
+                          input='{"hook_event_name":"SessionStart","source":"startup"}').stdout
+
+
+def fixture(name, body, direct=False, files=None):
     cwd = os.path.join(WORK, name)
     plan = os.path.join(cwd, 'docs', 'plans', '2026-01-01-' + name)
     os.makedirs(plan)
-    with open(os.path.join(plan, 'tasks.md'), 'w', encoding='utf-8') as f:
-        f.write(body)
+    for fname, text in [('tasks.md', body)] + sorted((files or {}).items()):
+        with open(os.path.join(plan, fname), 'w', encoding='utf-8') as f:
+            f.write(text)
     r, data = run_view(plan, direct)
     if data is None:
         return None, f"plan-view exit {r.returncode}: {r.stderr.strip()}"
@@ -196,6 +202,152 @@ def case_exit2():
     return ""
 
 
+ONE_TASK = FM + "## Phase 1: A\n\n- [ ] **P1-T1** — one\n"
+PREAMBLE = ("# Session Journal: x\n\nNewest entry at the top.\n\n```text\n"
+            "## YYYY-MM-DD HH:MM — <task-id or short label> (open)\n\n- **Task/phase**: <ID>\n\n"
+            "## YYYY-MM-DD HH:MM — <task-id or short label> (closed)\n```\n\n"
+            "## [YYYY-MM-DD HH:MM] — label (open)\n\n## <YYYY-MM-DD> — label (open)\n\n"
+            "<!-- Real entries begin below this line, newest first. -->\n\n")
+
+
+def intent_readme(lines, goal="Ship the thing."):
+    return ("# Plan\n\n## Intent\n\n**Goal**: " + goal + "\n\n**Success looks like**:\n\n"
+            + "".join(l + "\n" for l in lines) + "\n**Non-goals**:\n\n- none\n\n"
+            "## Documentation Structure\n\n- **S9**: outside the section → PASS\n")
+
+
+def journal_of(name, entries):
+    text = PREAMBLE + "".join(f"## {e}\n\n- **Task/phase**: x\n\n" for e in entries)
+    data, err = fixture(name, ONE_TASK, files={'journal.md': text})
+    return (None, err) if err else (data['journal'], "")
+
+
+def statements_of(name, lines):
+    data, err = fixture(name, ONE_TASK, files={'README.md': intent_readme(lines)})
+    if err:
+        return None, err
+    return [(s['id'], s['text'], s['verdict'], s['verdict_date']) for s in data['intent']['statements']], ""
+
+
+def case_docs():
+    files = {'research.md': "---\nstatus: complete\n---\n",
+             'design.md': "---\nproject: x\nstatus:   approved  \n---\n"}
+    data, err = fixture('docs', ONE_TASK, files=files)
+    if err:
+        return err
+    if data['docs'] != {'research': 'complete', 'design': 'approved', 'tasks': 'in-progress'}:
+        return f"all present: {data['docs']}"
+    files = {'research.md': "---\nproject: x\n---\n"}
+    data, err = fixture('docs-missing', ONE_TASK, files=files)
+    if err:
+        return err
+    want = {'research': None, 'design': None, 'tasks': 'in-progress'}
+    return "" if data['docs'] == want else f"missing/no status: {data['docs']}"
+
+
+def case_no_intent():
+    data, err = fixture('nointent', ONE_TASK, files={'README.md': "# Plan\n\n## Overview\n\n**Goal**: x\n"})
+    if err:
+        return err
+    if data['intent'] != {'goal': None, 'statements': []}:
+        return f"no section: {data['intent']}"
+    data, err = fixture('noreadme', ONE_TASK)
+    if err:
+        return err
+    return "" if data['intent'] == {'goal': None, 'statements': []} else f"no README: {data['intent']}"
+
+
+def case_verdicts():
+    got, err = statements_of('verdicts', [
+        "- **S1**: One. → PASS 2026-12-15", "- **S2**: Two. → FAIL 2026-12-15",
+        "- **S3**: Three. → DEFERRED 2026-12-15", "- **S4**: Four. → PASS", "- **S5**: Five."])
+    if err:
+        return err
+    want = [('S1', 'One.', 'PASS', '2026-12-15'), ('S2', 'Two.', 'FAIL', '2026-12-15'),
+            ('S3', 'Three.', 'DEFERRED', '2026-12-15'), ('S4', 'Four.', 'PASS', None),
+            ('S5', 'Five.', None, None)]
+    return "" if got == want else f"got {got}"
+
+
+def case_struck():
+    got, err = statements_of('struck', ["- **S1**: One.", "- ~~**S2**: Removed. → FAIL 2026-12-01~~",
+                                        "- **S3**: Three."])
+    if err:
+        return err
+    return "" if [g[0] for g in got] == ['S1', 'S3'] else f"got {got}"
+
+
+def case_pass_in_text():
+    got, err = statements_of('passtext', ["- **S1**: A PASS 2026-12-15 badge shows → PASS in the UI."])
+    if err:
+        return err
+    want = [('S1', 'A PASS 2026-12-15 badge shows → PASS in the UI.', None, None)]
+    return "" if got == want else f"got {got}"
+
+
+def case_placeholders():
+    got, err = journal_of('placeholders', ["2026-12-15 10:00 — real (closed)"])
+    if err:
+        return err
+    return "" if got == [{'time': '2026-12-15 10:00', 'label': 'real', 'state': 'closed'}] else f"got {got}"
+
+
+def case_open_upper():
+    got, err = journal_of('openupper', ["2026-12-15 10:00 — P1-T1 (OPEN)  "])
+    if err:
+        return err
+    return "" if got == [{'time': '2026-12-15 10:00', 'label': 'P1-T1', 'state': 'open'}] else f"got {got}"
+
+
+def case_blocked():
+    got, err = journal_of('blocked', ["2026-12-15 10:00 — P1-T1 [blocked] (open)"])
+    if err:
+        return err
+    return "" if got == [{'time': '2026-12-15 10:00', 'label': 'P1-T1 [blocked]', 'state': 'open'}] else f"got {got}"
+
+
+def case_reopened():
+    got, err = journal_of('reopened', ["2026-12-15 10:00 — P1-T1 reopened (closed)", "2026-12-15 09:00 — no state"])
+    if err:
+        return err
+    want = [{'time': '2026-12-15 10:00', 'label': 'P1-T1 reopened', 'state': 'closed'},
+            {'time': '2026-12-15 09:00', 'label': 'no state', 'state': None}]
+    return "" if got == want else f"got {got}"
+
+
+def case_six():
+    got, err = journal_of('six', [f"2026-12-15 1{9 - i}:00 — E{i} (closed)" for i in range(8)])
+    if err:
+        return err
+    labels = [e['label'] for e in got]
+    return "" if labels == ['E0', 'E1', 'E2', 'E3', 'E4', 'E5'] else f"labels {labels}"
+
+
+def case_hook_parity():
+    goal = "Show a plan's state as a page, " + "rendered from the plan documents on any surface, " * 3
+    for name, entry in [('par-open', "2026-12-15 10:00 — P1-T1 [blocked] (Open)"),
+                        ('par-closed', "2026-12-15 10:00 — reopened P1-T1 (closed)")]:
+        text = PREAMBLE + f"## {entry}\n\n## 2026-12-14 10:00 — older (open)\n"
+        data, err = fixture(name, ONE_TASK, files={'journal.md': text, 'README.md': intent_readme([], goal)})
+        if err:
+            return err
+        out = hook_out(os.path.join(WORK, name))
+        m = re.search(r'^Journal, most recent entry: (.*)$', out, re.M)
+        g = re.search(r'^Goal: (.*)$', out, re.M)
+        if not m or not g:
+            return f"{name}: hook printed no Journal or Goal line"
+        first = data['journal'][0]
+        if not (m.group(1).startswith('## ' + first['time']) and first['label'] in m.group(1)):
+            return f"{name}: journal[0] {first} != hook {m.group(1)!r}"
+        if ('That entry is OPEN' in out) != (first['state'] == 'open'):
+            return f"{name}: state {first['state']!r} disagrees with hook"
+        hook_goal = g.group(1)
+        if not (hook_goal == data['intent']['goal'] or
+                (hook_goal.endswith('…') and data['intent']['goal'].startswith(hook_goal[:-1]))):
+            return f"{name}: goal {data['intent']['goal']!r} != hook {hook_goal!r}"
+    return ""
+
+
 cases = [
     ("hook-count parity: Planning Phase, Phase 1, Phase 2", case_basic),
     ("a task before any phase heading goes to Ungrouped, first", case_ungrouped),
@@ -207,6 +359,17 @@ cases = [
     ("(completed ...) moves from text to completed", case_completed),
     ("current_phase from lines 1-30 only", case_current_phase),
     ("exit 2 with one plan-view: line for a missing dir or tasks.md", case_exit2),
+    ("docs: statuses; missing file and no status: line are null", case_docs),
+    ("no README or no Intent section: goal null, statements []", case_no_intent),
+    ("verdict suffixes PASS/FAIL/DEFERRED, with and without a date", case_verdicts),
+    ("a struck-through statement is excluded", case_struck),
+    ("PASS inside the statement text is not a verdict", case_pass_in_text),
+    ("placeholder journal headings are discarded, fenced or not", case_placeholders),
+    ("(OPEN) uppercase is open", case_open_upper),
+    ("[blocked] (open) is open, [blocked] stays in the label", case_blocked),
+    ("a reopened title with (closed) is closed; no suffix is null", case_reopened),
+    ("more than six entries: the six newest, in file order", case_six),
+    ("hook parity: journal newest heading and state, and the Goal", case_hook_parity),
 ]
 
 bad = 0

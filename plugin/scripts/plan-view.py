@@ -16,6 +16,11 @@ TASK = re.compile(r'^- \[( |x)\] \*\*([A-Z0-9-]*[0-9][A-Z0-9-]*)\*\*(.*)$')
 PHASE = re.compile(r'^## (?:Phase [0-9]+:|Planning Phase\b)')
 COMPLETED = re.compile(r'\s*\(completed ([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2})\)\s*$')
 SEPARATOR = re.compile(r'^(?:—|-|:)\s*')
+STATEMENT = re.compile(r'^- \*\*(S[0-9]+)\*\*:\s*(.*)$')
+VERDICT = re.compile(r'\s*→\s*(PASS|FAIL|DEFERRED)(?:\s+([0-9]{4}-[0-9]{2}-[0-9]{2}))?\s*$')
+PLACEHOLDER = re.compile(r'\[YYYY|<YYYY|YYYY-MM-DD')
+ENTRY_TIME = re.compile(r'^([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2})\s*')
+ENTRY_STATE = re.compile(r'\s*\((open|closed)\)$', re.I)
 
 
 def fail(msg):
@@ -23,11 +28,77 @@ def fail(msg):
     sys.exit(2)
 
 
-def current_phase(lines):
+def front(lines, key):
     for line in lines[:30]:
-        if line.startswith('current_phase:'):
-            return line[len('current_phase:'):].strip()
+        if line.startswith(key + ':'):
+            return line[len(key) + 1:].strip()
     return None
+
+
+def read_lines(path):
+    if not os.path.isfile(path):
+        return None
+    with open(path, encoding='utf-8', errors='replace') as f:
+        return f.read().split('\n')
+
+
+def docs(plan_dir):
+    out = {}
+    for name in ('research', 'design', 'tasks'):
+        lines = read_lines(os.path.join(plan_dir, name + '.md'))
+        out[name] = front(lines, 'status') if lines is not None else None
+    return out
+
+
+def intent(lines):
+    goal = None
+    statements = []
+    inside = False
+    for line in lines or []:
+        if line.startswith('## Intent'):
+            inside = True
+            continue
+        if not inside:
+            continue
+        if line.startswith('## '):
+            break
+        if goal is None and line.startswith('**Goal**:'):
+            goal = line[len('**Goal**:'):].strip()
+            continue
+        m = STATEMENT.match(line)
+        if m:
+            text = m.group(2).rstrip()
+            v = VERDICT.search(text)
+            verdict = date = None
+            if v:
+                verdict, date = v.group(1), v.group(2)
+                text = text[:v.start()].rstrip()
+            statements.append({'id': m.group(1), 'text': text, 'verdict': verdict, 'verdict_date': date})
+    return {'goal': goal, 'statements': statements}
+
+
+def journal(lines):
+    entries = []
+    for line in lines or []:
+        if not line.startswith('## ') or PLACEHOLDER.search(line):
+            continue
+        rest = line[3:].rstrip()
+        state = None
+        m = ENTRY_STATE.search(rest)
+        if m:
+            state = m.group(1).lower()
+            rest = rest[:m.start()]
+        time = None
+        m = ENTRY_TIME.match(rest)
+        if m:
+            time = m.group(1)
+            rest = rest[m.end():]
+        if rest.startswith('—'):
+            rest = rest[1:]
+        entries.append({'time': time, 'label': rest.strip(), 'state': state})
+        if len(entries) == 6:
+            break
+    return entries
 
 
 def finish(task, parts):
@@ -85,9 +156,12 @@ def main(argv):
     phases, counts = parse(lines)
     out = {
         'plan': os.path.basename(os.path.normpath(os.path.abspath(plan_dir))),
-        'current_phase': current_phase(lines),
+        'docs': docs(plan_dir),
+        'current_phase': front(lines, 'current_phase'),
         'phases': phases,
         'counts': counts,
+        'intent': intent(read_lines(os.path.join(plan_dir, 'README.md'))),
+        'journal': journal(read_lines(os.path.join(plan_dir, 'journal.md'))),
     }
     sys.stdout.write(json.dumps(out, ensure_ascii=False) + '\n')
     return 0
