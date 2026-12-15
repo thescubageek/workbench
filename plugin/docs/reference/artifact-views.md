@@ -322,3 +322,46 @@ mockup with nothing removed gets no banner.
 **Fidelity**: the Playwright screenshot stays the fidelity record. The view does not replace
 Step 7 of `create-mockup`. A Tailwind mockup shows without Tailwind in Conductor (design A4,
 still pending a person's look at the probe).
+
+### digest
+
+**Where**: `/wb:daily-digest`, Phase 5 item 5, after the presentation.
+
+**Slug**: the digest's date, `YYYY-MM-DD`.
+
+**Surface rule**: local only. The board publishes to Conductor, whose pages stay in the
+workspace's `.context/artifacts/`. It never goes to a surface that uploads the page, in this
+version or a later one. The digest's PHI rule covers every file it writes, and an uploaded page
+cannot be recalled.
+
+**Schema**:
+
+| Field | Type | Content |
+| ----- | ---- | ------- |
+| `date` | string | The digest's date. |
+| `pulse` | string | The one-line pulse. |
+| `first_move` | string | The single highest-leverage action. |
+| `today[]` | array | Each row has `rank` (integer), `item`, `complexity`, `model`, `effort`, `fan_out` and `bucket` (strings). |
+| `progress[]` | array | Each item is one line, as a string. |
+| `needs_review[]` | array | Each item is one line, as a string. |
+| `blocked[]` | array | Each item is one line, as a string. |
+| `waves[]` | array | Each item is one Day plan wave, as a string. |
+
+The schema is strict for this view. An unexpected key is refused, and the error line does not
+name the key.
+
+**Built from**: the digest content after the PHI scrub. It is the same content as
+`.context/daily-digest/<YYYY-MM-DD>.md` (`plugin/skills/daily-digest/digest-template.md`): the
+pulse, the first move, the Today table rows, Needs review, Progress, Blocked and the Day plan
+waves. Each link becomes its text, for example `TB-2421` or `#45`, because a Conductor page
+cannot open links.
+
+**The refusal**: for this view only, the renderer tests every string value, every key and the
+slug. It tests them against the patterns in the first `text` block of
+`plugin/skills/daily-digest/sources.md`, after NFKC normalization.
+
+- A match exits 1 with `PHI pattern in <field path>`, or `PHI pattern in --slug`. The line
+  never holds the value.
+- The stage prints `View not published: PHI pattern in <field path>`.
+- A refusal means the digest file holds the same identifier. Scrub the file first.
+- Fewer than two patterns exits 2. The renderer never publishes a board it could not scan.

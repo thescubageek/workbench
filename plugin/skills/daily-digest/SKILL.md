@@ -238,6 +238,16 @@ exhausting the rolling **5-hour usage window** or ignoring your calendar.
    - The **first move** — the single highest-leverage action right now — and offer to
      start it (`forge` it / clip it / open the review). Don't make the user ask.
 4. Note every **gap** (sources that were unavailable) so the picture's edges are honest.
+5. **Conductor sessions: the board.** This item applies only in a session whose tool list
+   has `mcp__conductor__PublishArtifact`, loaded or deferred. There, after the presentation,
+   read [../../docs/reference/artifact-views.md](../../docs/reference/artifact-views.md) NOW
+   and publish the `digest` view. Build its JSON from the same PHI-free content as the digest
+   file. The slug is the date. The scripts directory is `${CLAUDE_PLUGIN_ROOT}/scripts`.
+   Publish the board to Conductor only. If the renderer refuses a PHI pattern, the digest file
+   holds the same identifier: scrub the file first, then print the gap line.
+   In any other session, the presentation above is the complete output, word for word. Add no
+   note about a board, because headless runs and evals compare this output line by line, and
+   a note there is a regression.
 
 ---
 
