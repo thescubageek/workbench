@@ -162,8 +162,30 @@ def rendered(view, data, slug):
     return "" if json.loads(block(page(root, name))) == data else "embedded data differs from input"
 
 
+TEMPLATE_IDS = {
+    'directions': ('topic', 'chosen-note', 'columns'),
+    'validation': ('plan', 'banner', 'verdicts', 'issues'),
+    'findings': ('target', 'counts', 'findings', 'clear'),
+}
+
+
 def fixture_renders(view):
-    return lambda: rendered(view, fixture(view), 'demo')
+    def run():
+        data = fixture(view)
+        r, root = render(view, data, slug='demo')
+        name = f'wb-{view}-demo'
+        if r.returncode != 0 or r.stdout.strip() != name:
+            return f"exit {r.returncode}, stdout {r.stdout!r}, stderr {r.stderr!r}"
+        html = page(root, name)
+        if json.loads(block(html)) != data:
+            return "embedded data differs from input"
+        if '/*WB-DATA*/' in html:
+            return "marker left in the page"
+        if '<meta name="conductor-embed-aspect" content="16:9">' not in html:
+            return "no conductor-embed-aspect meta"
+        missing = [i for i in TEMPLATE_IDS[view] if f'id="{i}"' not in html]
+        return f"placeholder template: no element id {missing}" if missing else ""
+    return run
 
 
 def fixture_refused(view, path, secret):
@@ -340,7 +362,8 @@ INVALID_FIXTURES = {
 }
 for view in NEW_VIEWS:
     path, secret = INVALID_FIXTURES[view]
-    cases.append((f"fixture {view}.json renders: name on stdout, data round-trips", fixture_renders(view)))
+    cases.append((f"fixture {view}.json renders the real template: name on stdout, data round-trips, ids present",
+                  fixture_renders(view)))
     cases.append((f"fixture invalid-{view}.json: exit 1, one schema line naming {path}, no value",
                   fixture_refused(view, path, secret)))
 

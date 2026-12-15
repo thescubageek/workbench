@@ -2,9 +2,64 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="conductor-embed-aspect" content="16:9">
 <title>Review findings</title>
+<style>
+  body { margin: 0; padding: 18px 22px; font-family: var(--font-sans, system-ui, sans-serif); font-size: 13px; color: var(--foreground, #111827); background: var(--background, #fff); }
+  header { margin-bottom: 14px; }
+  h1 { font-size: 17px; margin: 0 0 4px; }
+  .sub { color: var(--muted-foreground, #6b7280); font-size: 12px; }
+  .card { background: var(--card, #fff); border: 1px solid var(--border, #d0d4da); border-radius: var(--radius, 8px); padding: 12px 14px; min-width: 0; }
+  .card h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted-foreground, #6b7280); margin: 0 0 10px; }
+  .mono { font-family: var(--font-mono, ui-monospace, monospace); font-size: 12px; }
+  .chip { display: inline-block; font-size: 11px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--border, #d0d4da); font-family: var(--font-mono, ui-monospace, monospace); white-space: nowrap; }
+  .chip.ok { color: var(--success, #16a34a); border-color: color-mix(in oklab, var(--success, #16a34a) 50%, transparent); }
+  .chip.warn { color: var(--warning, #d97706); border-color: color-mix(in oklab, var(--warning, #d97706) 50%, transparent); }
+  .chip.bad { color: var(--destructive, #dc2626); border-color: color-mix(in oklab, var(--destructive, #dc2626) 50%, transparent); }
+  .chip.none { color: var(--muted-foreground, #6b7280); }
+  .note { font-size: 12px; color: var(--muted-foreground, #6b7280); }
+  ul { list-style: none; padding: 0; margin: 0; }
+  h1 { font-family: var(--font-mono, ui-monospace, monospace); word-break: break-all; }
+  .finding { margin-bottom: 10px; }
+  .finding .top { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; }
+  .finding .loc { overflow-wrap: anywhere; }
+  .finding .summary { margin: 0 0 6px; font-weight: 600; }
+  .label { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted-foreground, #6b7280); }
+  .finding .fails { margin: 2px 0 0; }
+  ul.rows li { padding: 3px 0; }
+  ul.rows li::before { content: '✓ '; color: var(--success, #16a34a); }
+</style>
 </head>
 <body>
+<header>
+  <h1 id="target"></h1>
+  <div class="sub" id="counts"></div>
+</header>
+<div id="findings"></div>
+<section class="card" id="clear"><h2>Checked and clear</h2><ul class="rows" id="clear-list"></ul></section>
 <script type="application/json" id="wb-data">/*WB-DATA*/</script>
+<script>
+  const d = JSON.parse(document.getElementById('wb-data').textContent);
+  const $ = (id) => document.getElementById(id);
+  const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+
+  const VERDICT = { CONFIRMED: 'bad', PLAUSIBLE: 'warn' };
+  const n = (k) => d.findings.filter(f => f.verdict === k).length;
+  $('target').textContent = d.target;
+  $('counts').textContent = n('CONFIRMED') + ' confirmed, ' + n('PLAUSIBLE') + ' plausible';
+  for (const f of d.findings) {
+    const card = el('section', 'card finding');
+    const top = el('div', 'top');
+    top.append(el('span', 'chip ' + (VERDICT[f.verdict] || 'none'), f.verdict), el('span', 'mono loc', f.file + ':' + f.line), el('span', 'chip none', f.category));
+    card.append(top, el('p', 'summary', f.summary), el('div', 'label', 'Fails when'), el('p', 'fails', f.failure_scenario));
+    $('findings').append(card);
+  }
+  if (!d.findings.length) $('findings').append(el('section', 'card finding note', 'No findings survived verification.'));
+  if (d.clear.length) {
+    for (const c of d.clear) $('clear-list').append(el('li', null, c));
+  } else {
+    $('clear').remove();
+  }
+</script>
 </body>
 </html>

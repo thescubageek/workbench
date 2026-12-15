@@ -2,9 +2,62 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="conductor-embed-aspect" content="16:9">
 <title>Design directions</title>
+<style>
+  body { margin: 0; padding: 18px 22px; font-family: var(--font-sans, system-ui, sans-serif); font-size: 13px; color: var(--foreground, #111827); background: var(--background, #fff); }
+  header { margin-bottom: 14px; }
+  h1 { font-size: 17px; margin: 0 0 4px; }
+  .sub { color: var(--muted-foreground, #6b7280); font-size: 12px; }
+  .card { background: var(--card, #fff); border: 1px solid var(--border, #d0d4da); border-radius: var(--radius, 8px); padding: 12px 14px; min-width: 0; }
+  .card h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted-foreground, #6b7280); margin: 0 0 10px; }
+  .mono { font-family: var(--font-mono, ui-monospace, monospace); font-size: 12px; }
+  .chip { display: inline-block; font-size: 11px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--border, #d0d4da); font-family: var(--font-mono, ui-monospace, monospace); white-space: nowrap; }
+  .chip.ok { color: var(--success, #16a34a); border-color: color-mix(in oklab, var(--success, #16a34a) 50%, transparent); }
+  .chip.warn { color: var(--warning, #d97706); border-color: color-mix(in oklab, var(--warning, #d97706) 50%, transparent); }
+  .chip.bad { color: var(--destructive, #dc2626); border-color: color-mix(in oklab, var(--destructive, #dc2626) 50%, transparent); }
+  .chip.none { color: var(--muted-foreground, #6b7280); }
+  .note { font-size: 12px; color: var(--muted-foreground, #6b7280); }
+  ul { list-style: none; padding: 0; margin: 0; }
+  .columns { display: grid; gap: 14px; align-items: start; }
+  .col.chosen { border-color: var(--success, #16a34a); box-shadow: 0 0 0 1px var(--success, #16a34a); }
+  .col h3 { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 14px; margin: 0 0 10px; }
+  dl { margin: 0; }
+  dt { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted-foreground, #6b7280); margin-top: 8px; }
+  dt:first-child { margin-top: 0; }
+  dd { margin: 2px 0 0; overflow-wrap: anywhere; }
+</style>
 </head>
 <body>
+<header>
+  <h1 id="topic"></h1>
+  <div class="sub" id="chosen-note"></div>
+</header>
+<div class="columns" id="columns"></div>
 <script type="application/json" id="wb-data">/*WB-DATA*/</script>
+<script>
+  const d = JSON.parse(document.getElementById('wb-data').textContent);
+  const $ = (id) => document.getElementById(id);
+  const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+
+  const FIELDS = [['Shape', 'shape'], ['Precedent', 'precedent'], ['Buys', 'buys'], ['Costs', 'costs'], ['Fails if', 'fails_if']];
+  const match = d.directions.some(x => x.name === d.chosen);
+  $('topic').textContent = d.topic;
+  $('chosen-note').textContent = match ? d.directions.length + ' directions' : 'Chosen: ' + d.chosen;
+  $('columns').style.gridTemplateColumns = 'repeat(' + Math.max(d.directions.length, 1) + ', minmax(0, 1fr))';
+  for (const x of d.directions) {
+    const chosen = x.name === d.chosen;
+    const col = el('section', chosen ? 'card col chosen' : 'card col');
+    const h = el('h3');
+    h.append(el('span', null, x.name));
+    if (chosen) h.append(el('span', 'chip ok', 'Chosen'));
+    const dl = el('dl');
+    for (const [label, key] of FIELDS) {
+      dl.append(el('dt', null, label), el('dd', key === 'precedent' ? 'mono' : null, x[key]));
+    }
+    col.append(h, dl);
+    $('columns').append(col);
+  }
+</script>
 </body>
 </html>
