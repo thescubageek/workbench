@@ -1,0 +1,183 @@
+# Artifact views — the shipped rule
+
+**Read this when a step directs you to.** It is the plugin's single authority on artifact
+views: when a stage renders one, how it publishes the page, and what each view's data holds.
+Skills link here rather than restating it.
+
+An artifact view is an HTML page that a host shows inline in the chat. A stage builds the page
+from data it already has, and the page adds to the stage's text output.
+
+## When to render
+
+A stage renders a view only when `mcp__conductor__PublishArtifact` is in the session's tool
+list. This test is the presence check.
+
+- A deferred tool counts as present. Load its schema with ToolSearch
+  (`select:mcp__conductor__PublishArtifact`) before the first call.
+- When the tool is absent, skip the view. Print nothing about it.
+- The skill's own step makes the presence check before it directs the read of this doc. So a
+  session without the tool never reads this doc, and pays no extra tokens.
+
+## What a view never does
+
+- A view never replaces or changes the stage's text output. The stage prints its text output as
+  it would without the view.
+- A view adds exactly one embed line, after the stage's completion line.
+- A stage never reads `.context/artifacts/` back to decide anything. The markdown documents stay
+  the source of truth.
+- An artifact never gates a step, approves a change, or records status. Checkboxes and
+  frontmatter in the plan documents record status.
+
+## The gap line
+
+When the tool is present but a step fails, print one line and continue:
+
+```text
+View not published: <reason>
+```
+
+These failures print the gap line:
+
+- `python3` is not found.
+- A script exits non-zero.
+- `PublishArtifact` returns an error or `forbidden`.
+
+The stage's normal text output does not change. Do not retry.
+
+## Page directories
+
+A page lives at `.context/artifacts/<name>/index.html`. The page directory name `<name>` is
+`wb-<view>-<slug>`.
+
+Make the slug from its source text in three steps:
+
+1. Lowercase the text.
+2. Replace each run of characters outside `a-z0-9` with one `-`.
+3. Trim `-` from both ends.
+
+Then cut the whole `<name>` to 64 characters, and trim a trailing `-`. The `directory` argument
+of `PublishArtifact` has a 64-character limit.
+
+The dashboard takes its slug from the plan directory name. Each other view states its slug
+source in its own section under [Views](#views).
+
+A second publish of the same directory saves a new version of the same artifact. A publish of
+an unchanged page returns its latest version and adds none.
+
+Never write `data.json`, `theme.css` or `tokens.css` into a page directory. `PublishArtifact`
+reads those files into the page.
+
+## The scripts
+
+Two scripts do the work. Later tasks ship them under `plugin/scripts/`. This is their contract:
+
+```text
+plan-view.py <plan-dir>
+  exit 0  dashboard JSON on stdout
+  exit 2  one stderr line: the directory or its tasks.md is missing
+
+artifact-render.py <view> <json-file|-> --slug <text> [--root <dir>]
+  exit 0  prints the page directory name (PublishArtifact's `directory` argument)
+  exit 1  input refused (schema, size or PHI); one stderr line names the reason and field path, never the value
+  exit 2  cannot run (unknown view, missing template, unreadable input)
+```
+
+Both scripts need `python3`, version 3.9 or later.
+
+Call each script by the braced form `"${CLAUDE_PLUGIN_ROOT}/scripts/<name>"`. The harness
+substitutes the braced form when it loads the skill. The unbraced `$CLAUDE_PLUGIN_ROOT` is empty
+in the Bash tool.
+
+## Publish and embed
+
+1. Build the view's JSON.
+2. Run `artifact-render.py` on the JSON. It prints the page directory name.
+3. Call `PublishArtifact` with `directory` set to the printed name.
+4. Put the returned `embed` tag on its own line, after the stage's completion line.
+
+For the dashboard, steps 1 and 2 are one pipeline:
+
+```bash
+"${CLAUDE_PLUGIN_ROOT}/scripts/plan-view.py" "docs/plans/<plan-dir>" \
+  | "${CLAUDE_PLUGIN_ROOT}/scripts/artifact-render.py" dashboard - --slug "<plan-dir>"
+```
+
+The Bash tool runs this block in zsh. The pipeline's exit status is the renderer's. The renderer
+fails on empty input, so a failed parser still gives a non-zero exit.
+
+Shell rules for a fenced `bash` block in a shipped doc:
+
+- Do not use `PIPESTATUS`. zsh does not have it.
+- Quote every expansion.
+- Never write a bare positional parameter or the arguments variable inside a fence.
+  `plugin/scripts/check-guards` flags both.
+
+## Surfaces
+
+The surface table is the one place where publishing differs by host. A surface is a host that
+can show a page.
+
+| Surface | Presence check | Publish | Embed | Where the page lives |
+| ------- | -------------- | ------- | ----- | -------------------- |
+| Conductor | `mcp__conductor__PublishArtifact` is in the tool list | Call `mcp__conductor__PublishArtifact` | Put the returned `embed` tag on its own line | Under `.context/artifacts/`, local to the workspace |
+
+A later version adds a row for the Claude Code built-in `Artifact` tool. The templates are
+already portable to it. They use inline JSON, vanilla JS, no `esm.sh`, no `conductor` library,
+and CSS variables with fallback values.
+
+## Template contract
+
+Every template under `plugin/scripts/artifact-templates/` follows these rules:
+
+- It uses vanilla HTML, CSS and JS.
+- It reads its data from `<script type="application/json" id="wb-data">`. The renderer replaces
+  the marker `/*WB-DATA*/` with the JSON, and writes every `</` as `<\/`.
+- It inserts each value with `textContent`, never with `innerHTML`.
+- Each `var(--…)` has a fallback value.
+- It loads no external URL. It does not use `esm.sh`.
+- It does not import `conductor`, and it does not use `artifact.data`.
+
+Conductor supplies theme variables, for example `--border`, `--success`, `--warning` and
+`--destructive`.
+
+## Views
+
+Each view has its own section. The section states where the view renders, its slug source, its
+surface rule and its JSON schema. Later versions add a section for each new view.
+
+### dashboard
+
+**Where**: `/wb:help`, after its report, in Cases B and C only.
+
+**Slug**: the plan directory name.
+
+**Surface rule**: Conductor in this version. A later version may use the built-in surface.
+Even then, the page is never uploaded without the user's yes.
+
+**Schema**, as `plan-view.py` prints it:
+
+| Field | Type | Content |
+| ----- | ---- | ------- |
+| `plan` | string | The plan directory name. |
+| `docs` | object | `research`, `design` and `tasks`. Each is the document's frontmatter `status` string, or null. |
+| `current_phase` | string or null | The `current_phase:` value from lines 1–30 of `tasks.md`, read as the hook reads it. |
+| `phases[]` | array | Each phase has `heading` and `tasks[]`. |
+| `phases[].tasks[]` | array | Each task has `id`, `done` (bool), `text` and `completed`. |
+| `counts` | object | `done` and `open`. |
+| `intent` | object | `goal` (string or null) and `statements[]`. |
+| `intent.statements[]` | array | Each statement has `id`, `text`, `verdict` and `verdict_date`. |
+| `journal[]` | array | The six newest real journal headings. Each has `time`, `label` and `state`. |
+
+Field rules:
+
+- A task's `text` joins all of its continuation lines.
+- A task's `completed` is the timestamp string from its completion stamp, or null.
+- `counts` uses the hook's two task-line patterns (`plugin/hooks/wb-prime.sh:171-172`).
+- A statement's `verdict` is `PASS`, `FAIL`, `DEFERRED` or null. Its `verdict_date` is a string
+  or null.
+- A journal entry's `state` is `open`, `closed` or null.
+
+Phase grouping:
+
+- A task belongs to the nearest `## Phase N:` or `## Planning Phase` heading above it.
+- A task with no such heading above it goes into a phase with the heading `Ungrouped`.
