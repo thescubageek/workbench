@@ -7,6 +7,7 @@ built here. The other views read their data from fixtures/artifact-render/.
 import base64
 import copy
 import html
+import importlib.util
 import json
 import os
 import re
@@ -344,6 +345,233 @@ def case_exit2():
     return ""
 
 
+FAKE_ID = 'BM-CA-12345678'
+FAKE_DIGITS = '12345678'
+
+
+def digest():
+    return {
+        'date': '2026-12-15',
+        'pulse': 'Two reviews waiting, one deploy blocked.',
+        'first_move': 'Review TB-2421.',
+        'today': [
+            {'rank': 1, 'item': 'Review TB-2421', 'complexity': 'low', 'model': 'sonnet',
+             'effort': 'medium', 'fan_out': 'none', 'bucket': 'review'},
+            {'rank': 2, 'item': 'Ship #45', 'complexity': 'medium', 'model': 'opus',
+             'effort': 'high', 'fan_out': '2 agents', 'bucket': 'build'}],
+        'progress': ['Merged #44'],
+        'needs_review': ['#45'],
+        'blocked': ['Deploy waits on infra'],
+        'waves': ['Wave 1: TB-2421'],
+    }
+
+
+def put(data, field, value):
+    if field == 'pulse':
+        data['pulse'] = value
+    elif field == 'today[0].item':
+        data['today'][0]['item'] = value
+    elif field == 'waves[0]':
+        data['waves'][0] = value
+    elif field == 'blocked[0]':
+        data['blocked'][0] = value
+    return data
+
+
+def phi_refused(r, root, path):
+    lines = r.stderr.splitlines()
+    if r.returncode != 1:
+        return f"exit {r.returncode}"
+    if lines != [f'artifact-render: PHI pattern in {path}']:
+        return f"stderr has {len(lines)} lines or does not name {path}"
+    if FAKE_DIGITS in r.stderr or FAKE_DIGITS in r.stdout:
+        return "the refused value was printed"
+    if files_under(root):
+        return f"files written: {files_under(root)}"
+    return ""
+
+
+def key_refused(r, root, where):
+    lines = r.stderr.splitlines()
+    if r.returncode != 1:
+        return f"exit {r.returncode}"
+    if lines != [f'artifact-render: schema: {where}: unexpected key']:
+        return f"stderr has {len(lines)} lines or does not say {where}: unexpected key"
+    if FAKE_DIGITS in r.stderr or FAKE_DIGITS in r.stdout:
+        return "the refused key was printed"
+    if files_under(root):
+        return f"files written: {files_under(root)}"
+    return ""
+
+
+def case_digest_valid():
+    return rendered('digest', digest(), 'demo')
+
+
+def case_digest_phi():
+    for value in (FAKE_ID, 'bm ca 12345678'):
+        for field in ('pulse', 'today[0].item', 'waves[0]', 'blocked[0]'):
+            r, root = render('digest', put(digest(), field, value))
+            err = phi_refused(r, root, field)
+            if err:
+                return f"{'canonical' if value == FAKE_ID else 'spaced lowercase'} in {field}: {err}"
+    return ""
+
+
+def case_digest_nfkc():
+    value = 'ＢＭ－ＣＡ－１２３４５６７８'
+    r, root = render('digest', put(digest(), 'pulse', value))
+    return phi_refused(r, root, 'pulse')
+
+
+def case_digest_identifiers_pass():
+    d = digest()
+    d['pulse'] = 'TB-2421 and #45 at 3529ffd0a1b2c3d4e5f60718293a4b5c6d7e8f90'
+    d['today'][0]['item'] = 'TB-2421'
+    d['waves'][0] = '#45'
+    d['blocked'][0] = '3529ffd0a1b2c3d4e5f60718293a4b5c6d7e8f90'
+    return rendered('digest', d, 'ids')
+
+
+def case_digest_id_keys():
+    shapes = []
+    d = digest()
+    d[FAKE_ID] = 'ok'
+    shapes.append(('a top-level key', d, '<root>'))
+    d = digest()
+    d['today'][0][FAKE_ID] = 'ok'
+    shapes.append(('a key in today[0]', d, 'today[0]'))
+    d = digest()
+    d['today'][0][FAKE_ID] = FAKE_ID
+    shapes.append(('a key in today[0] whose value also matches', d, 'today[0]'))
+    for label, data, where in shapes:
+        r, root = render('digest', data)
+        err = key_refused(r, root, where)
+        if err:
+            return f"{label}: {err}"
+    return ""
+
+
+def case_digest_strict():
+    d = digest()
+    d['note'] = 'x'
+    r, root = render('digest', d)
+    return key_refused(r, root, '<root>')
+
+
+def load_renderer():
+    was = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        spec = importlib.util.spec_from_file_location('artifact_render', SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    finally:
+        sys.dont_write_bytecode = was
+    return mod
+
+
+def case_scan_keys():
+    mod = load_renderer()
+    pats = mod.phi_patterns()
+    shapes = [
+        ('a top-level key', {FAKE_ID: 'ok'}, '<root>'),
+        ('a spaced lowercase key', {'bm ca 12345678': 'ok'}, '<root>'),
+        ('a fullwidth key', {'ＢＭ－ＣＡ－１２３４５６７８': 'ok'}, '<root>'),
+        ('a key in today[0]', {'today': [{FAKE_ID: 'ok'}]}, 'today[0]'),
+        ('a key in today[0] whose value also matches', {'today': [{FAKE_ID: FAKE_ID}]}, 'today[0]'),
+    ]
+    for label, data, where in shapes:
+        try:
+            mod.scan(data, pats, '')
+        except mod.Refused as e:
+            if str(e) != f'PHI pattern in {where}':
+                return f"{label}: the line does not name {where}, or names more"
+            continue
+        return f"{label}: not refused"
+    return ""
+
+
+def case_other_view_not_scanned():
+    d = fixture('findings')
+    d['findings'][0]['summary'] = FAKE_ID
+    return rendered('findings', d, 'unscanned')
+
+
+def case_digest_slug():
+    for slug in (FAKE_ID, 'bm ca 12345678', 'BM~CA~12345678'):
+        r, root = render('digest', digest(), slug=slug)
+        err = phi_refused(r, root, '--slug') or ("stdout is not empty" if r.stdout else "")
+        if err:
+            return f"slug of {len(slug)} chars with separator {slug[2]!r}: {err}"
+    return ""
+
+
+def case_digest_date_slug():
+    return rendered('digest', digest(), '2026-12-15')
+
+
+def case_other_view_slug():
+    r, root = render('findings', fixture('findings'), slug=FAKE_ID)
+    name = 'wb-findings-' + FAKE_ID.lower()
+    if r.returncode != 0 or r.stdout.strip() != name:
+        return f"exit {r.returncode}, stderr {r.stderr!r}"
+    return "" if files_under(root) == [os.path.join('.context', 'artifacts', name, 'index.html')] else "no page"
+
+
+def case_other_view_extra_keys():
+    d = fixture('findings')
+    d['note'] = 'x'
+    d['findings'][0][FAKE_ID] = 'x'
+    return rendered('findings', d, 'loose')
+
+
+def moved_tree(sources):
+    tree = os.path.join(new_root(), 'tree')
+    scripts = os.path.join(tree, 'plugin', 'scripts')
+    os.makedirs(scripts)
+    shutil.copy(SCRIPT, scripts)
+    shutil.copytree(TEMPLATES, os.path.join(scripts, 'artifact-templates'))
+    write(os.path.join(tree, 'plugin', 'skills', 'daily-digest', 'sources.md'), sources)
+    return os.path.join(scripts, 'artifact-render.py')
+
+
+def render_moved(sources):
+    root = new_root()
+    cmd = [sys.executable, '-I', moved_tree(sources), 'digest', '-', '--slug', 'demo', '--root', root]
+    return subprocess.run(cmd, input=json.dumps(digest()), capture_output=True, text=True, encoding='utf-8'), root
+
+
+def case_digest_patterns_moved():
+    with open(os.path.join(ROOT, 'plugin/skills/daily-digest/sources.md'), encoding='utf-8') as f:
+        real = f.read()
+    pats = re.search(r'```text\n(.*?)```', real, re.S).group(1)
+    variants = [
+        ('patterns outside any text block', '# Sources\n\n' + pats),
+        ('one pattern in the block', '# Sources\n\n```text\n' + pats.splitlines()[0] + '\n```\n'),
+    ]
+    for label, sources, want in [('the shipped sources.md', real, 0)] + [v + (2,) for v in variants]:
+        r, root = render_moved(sources)
+        if want == 0:
+            if r.returncode != 0:
+                return f"{label}: exit {r.returncode}, stderr {r.stderr!r}"
+        elif r.returncode != 2 or r.stdout or files_under(root):
+            return f"{label}: exit {r.returncode}, stdout {r.stdout!r}, stderr {r.stderr!r}"
+    return ""
+
+
+def case_digest_pattern_broken():
+    with open(os.path.join(ROOT, 'plugin/skills/daily-digest/sources.md'), encoding='utf-8') as f:
+        first = re.search(r'```text\n(.*?)```', f.read(), re.S).group(1).splitlines()[0]
+    broken = '(?i)BM-['
+    r, root = render_moved('# Sources\n\n```text\n' + first + '\n' + broken + '\n```\n')
+    if r.returncode != 2 or r.stdout or files_under(root):
+        return f"exit {r.returncode}, stdout {r.stdout!r}, files {files_under(root)}"
+    if len(r.stderr.splitlines()) != 1:
+        return f"stderr has {len(r.stderr.splitlines())} lines"
+    return "the pattern text was printed" if broken in r.stderr else ""
+
+
 BANNER = os.path.join(TEMPLATES, 'mockup-banner.html')
 REMOVED = '/*WB-REMOVED*/'
 FONTS = '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter">'
@@ -526,6 +754,26 @@ cases = [
     ("each new view: a missing key, a wrong type, a bad enum, a null are refused", case_new_view_shapes),
     ("an empty findings[] and empty validation lists render", case_empty_lists),
     ("findings line: an int and a string render; a bool, float, list, null are refused", case_line_kinds),
+    ("digest: a valid digest renders as wb-digest-<slug>", case_digest_valid),
+    ("digest: the canonical and a spaced lowercase ID in pulse, today[0].item, waves[0], blocked[0] "
+     "exit 1, one line naming the path, no value, no page", case_digest_phi),
+    ("digest: a fullwidth ID is refused after NFKC", case_digest_nfkc),
+    ("digest: a Jira key, a PR number and a git SHA pass", case_digest_identifiers_pass),
+    ("digest: an ID as a key, top-level or in today[0], with or without a matching value: exit 1, "
+     "one line naming the parent, no key, no page", case_digest_id_keys),
+    ("digest: a harmless extra top-level key is refused as schema: <root>: unexpected key", case_digest_strict),
+    ("scan: an ID in a key is refused naming the parent path, never the key", case_scan_keys),
+    ("findings: the same ID is not scanned outside the digest view", case_other_view_not_scanned),
+    ("findings: extra keys, one of them the ID, still render outside the digest view",
+     case_other_view_extra_keys),
+    ("digest: an ID in --slug, canonical, spaced lowercase, or made canonical by the page name: exit 1, "
+     "one line naming --slug, empty stdout, no directory", case_digest_slug),
+    ("digest: a date slug renders", case_digest_date_slug),
+    ("findings: the same slug is not scanned outside the digest view", case_other_view_slug),
+    ("digest: a copied tree renders; patterns moved out of the block, or only one, exit 2 with no page",
+     case_digest_patterns_moved),
+    ("digest: a pattern that does not compile exits 2 with one line, no pattern text, no page",
+     case_digest_pattern_broken),
     ("mockup: a local stylesheet becomes an inline <style>, an outside-root one is not inlined",
      case_mockup_inlines_css),
     ("mockup: a local PNG becomes a data:image/png URL that decodes to the file", case_mockup_inlines_png),

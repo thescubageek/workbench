@@ -3,8 +3,10 @@
    artifact-render.py mockup <mockup.html> --slug <text> [--root <dir>] — write a mockup's page.
 
 exit 0  the page directory name on stdout; the page is <root>/.context/artifacts/<name>/index.html
-exit 1  input refused: not valid JSON, schema or size; one stderr line, never the value
-exit 2  cannot run: usage, unknown view, missing or malformed template, unreadable input
+exit 1  input refused: not valid JSON, schema, size, or a PHI pattern in a digest or its
+        --slug; one stderr line, never the value
+exit 2  cannot run: usage, unknown view, missing or malformed template, unreadable input, or
+        fewer than two PHI patterns in daily-digest/sources.md
 """
 import argparse
 import base64
@@ -14,6 +16,7 @@ import mimetypes
 import os
 import re
 import sys
+import unicodedata
 from html.parser import HTMLParser
 from urllib.parse import unquote, urlsplit
 
@@ -22,7 +25,9 @@ MARKER = '/*WB-DATA*/'
 REMOVED = '/*WB-REMOVED*/'
 ALLOWED_HOSTS = {'esm.sh', 'fonts.googleapis.com', 'fonts.gstatic.com'}
 ATTR = re.compile(r'[\s/]*([^\s"\'>/=]+)(?:\s*=\s*("[^"]*"|\'[^\']*\'|[^\s>]+))?')
-TEMPLATES = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'artifact-templates')
+HERE = os.path.dirname(os.path.abspath(__file__))
+TEMPLATES = os.path.join(HERE, 'artifact-templates')
+SOURCES = os.path.join(HERE, '..', 'skills', 'daily-digest', 'sources.md')
 
 
 def obj(**keys):
@@ -75,6 +80,18 @@ VIEWS = {
             summary='str', failure_scenario='str', category='str')),
         clear=lst('str'),
     ),
+    'digest': obj(
+        date='str',
+        pulse='str',
+        first_move='str',
+        today=lst(obj(
+            rank='int', item='str', complexity='str', model='str', effort='str',
+            fan_out='str', bucket='str')),
+        progress=lst('str'),
+        needs_review=lst('str'),
+        blocked=lst('str'),
+        waves=lst('str'),
+    ),
 }
 
 SCALARS = {
@@ -90,7 +107,7 @@ class Refused(Exception):
     pass
 
 
-def check(value, spec, path):
+def check(value, spec, path, strict=False):
     spec = {'type': spec} if isinstance(spec, str) else spec
     if value is None:
         if spec.get('nullable'):
@@ -108,15 +125,56 @@ def check(value, spec, path):
         if not isinstance(value, list):
             raise Refused(f"schema: {path}: expected a list")
         for i, item in enumerate(value):
-            check(item, spec['items'], f"{path}[{i}]")
+            check(item, spec['items'], f"{path}[{i}]", strict)
     elif kind == 'object':
         if not isinstance(value, dict):
             raise Refused(f"schema: {path or '<root>'}: expected an object")
+        if strict and value.keys() - spec['keys'].keys():
+            raise Refused(f"schema: {path or '<root>'}: unexpected key")
         for key, sub in spec['keys'].items():
             where = f"{path}.{key}" if path else key
             if key not in value:
                 raise Refused(f"schema: {where}: missing required key")
-            check(value[key], sub, where)
+            check(value[key], sub, where, strict)
+
+
+def phi_patterns():
+    try:
+        with open(SOURCES, encoding='utf-8') as f:
+            src = f.read()
+    except (OSError, ValueError):
+        cannot_run("cannot read the PHI patterns: daily-digest/sources.md")
+    block = re.search(r'```text\n(.*?)```', src, re.S)
+    pats = []
+    for line in (block.group(1).splitlines() if block else []):
+        p = re.split(r'\s+# ', line, maxsplit=1)[0].strip()
+        if p:
+            pats.append(p)
+    if len(pats) < 2:
+        cannot_run("fewer than two PHI patterns in the first text block of daily-digest/sources.md")
+    try:
+        return [re.compile(p) for p in pats]
+    except re.error:
+        cannot_run("a PHI pattern in daily-digest/sources.md does not compile")
+
+
+def matches(text, pats):
+    text = unicodedata.normalize('NFKC', text)
+    return any(p.search(text) for p in pats)
+
+
+def scan(value, pats, path):
+    if isinstance(value, str):
+        if matches(value, pats):
+            raise Refused(f"PHI pattern in {path or '<root>'}")
+    elif isinstance(value, list):
+        for i, item in enumerate(value):
+            scan(item, pats, f"{path}[{i}]")
+    elif isinstance(value, dict):
+        if any(matches(key, pats) for key in value):
+            raise Refused(f"PHI pattern in {path or '<root>'}")
+        for key, item in value.items():
+            scan(item, pats, f"{path}.{key}" if path else key)
 
 
 def page_name(view, slug):
@@ -285,6 +343,10 @@ def main(argv):
         cannot_run(f"missing template for view: {args.view}")
     if template.count(MARKER) != 1:
         cannot_run(f"template for {args.view} must hold {MARKER} exactly once")
+    pats = phi_patterns() if args.view == 'digest' else None
+    if pats is not None and (matches(args.slug, pats) or matches(name, pats)):
+        print("artifact-render: PHI pattern in --slug", file=sys.stderr)
+        return 1
     try:
         if args.source == '-':
             raw = sys.stdin.buffer.read()
@@ -299,7 +361,9 @@ def main(argv):
             data = json.loads(raw.decode('utf-8'))
         except ValueError:
             raise Refused("not valid JSON")
-        check(data, VIEWS[args.view], '')
+        check(data, VIEWS[args.view], '', strict=args.view == 'digest')
+        if pats is not None:
+            scan(data, pats, '')
         body = template.replace(MARKER, embed(data)).encode('utf-8')
         if len(body) > LIMIT:
             raise Refused(f"size: the page is over {LIMIT} bytes")
