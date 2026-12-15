@@ -154,6 +154,14 @@ Every template under `plugin/scripts/artifact-templates/` follows these rules:
 Conductor supplies theme variables, for example `--border`, `--success`, `--warning` and
 `--destructive`.
 
+The chat shows a page as a static 16:9 preview at the width of the reply. The preview does not
+scroll and does not take clicks. A click opens the page full screen, where it scrolls and
+responds. So every template follows two more rules:
+
+- The first 16:9 screen holds the summary: the title, the counts or status, and the start of
+  the main list.
+- Detail goes below the first screen, or in a collapsed section that opens in full screen.
+
 ## Views
 
 Each view has its own section. The section states where the view renders, its slug source, its

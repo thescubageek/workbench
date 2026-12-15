@@ -24,6 +24,7 @@
   summary { display: flex; align-items: center; gap: 10px; cursor: pointer; font-weight: 600; }
   summary::before { content: '▸'; color: var(--muted-foreground, #6b7280); }
   details[open] > summary::before { content: '▾'; }
+  details.current > summary .h { color: var(--warning, #d97706); }
   summary .h { flex: 1; min-width: 0; }
   .count { font-size: 12px; font-weight: 400; font-variant-numeric: tabular-nums; color: var(--muted-foreground, #6b7280); }
   ul { list-style: none; padding: 0; margin: 0; }
@@ -74,12 +75,20 @@
   $('pbar').style.width = pct + '%';
   $('frac').textContent = d.counts.done + ' of ' + total + ' tasks done';
 
+  const roomy = window.innerHeight >= 640;
+  let marked = false;
   for (const p of d.phases) {
     const n = p.tasks.filter(t => t.done).length;
     const det = el('details');
-    det.open = n < p.tasks.length;
     const sum = el('summary');
-    sum.append(el('span', 'h', p.heading), el('span', 'count', n + '/' + p.tasks.length), bar(n, p.tasks.length, 'small'));
+    sum.append(el('span', 'h', p.heading));
+    if (!marked && n < p.tasks.length) {
+      marked = true;
+      det.className = 'current';
+      det.open = roomy;
+      sum.append(el('span', 'chip warn', 'next'));
+    }
+    sum.append(el('span', 'count', n + '/' + p.tasks.length), bar(n, p.tasks.length, 'small'));
     const ul = el('ul', 'tasks');
     for (const t of p.tasks) {
       const li = el('li');
