@@ -1,7 +1,7 @@
 ---
 name: daily-digest
 description: Morning "catch me up + plan my day" orchestrator. Restores active-project context, pulls what changed since yesterday across Jira (including comments and @mentions directed at you), wb plans, git/GitHub PRs, Sentry, Notion, Gmail, and Calendar, then produces a prioritized, session-sustainable day plan — buckets work into Progress / Needs-review / Today / Blocked, assigns each task a complexity→(model, effort, parallelism) tier for cost-optimized results, budgets the day against the rolling 5-hour usage window and your meetings, and hands work off to forge / review skills / fetch-issues with touch-grass pacing (including breaks). Use at the start of a work session, or when the user says "daily digest", "morning digest", "catch me up", "what should I work on today", "start my day", "plan my day", "standup for myself".
-argument-hint: "[since-date?] [project-or-ticket?]"
+argument-hint: "[since-date?|refresh] [project-or-ticket?]"
 ---
 
 # Daily Digest
@@ -60,6 +60,7 @@ in isolation (use `fetch-issues`), or executing one ticket (use `forge`).
    since the **last digest run** (read `.context/daily-digest/last-run`), else 24h.
    **Weekend-aware:** on a Monday with no last-run, reach back to Friday morning.
    Returning from time off → the user says so; widen accordingly.
+   The word `refresh` is not a window. It selects refresh mode (*Refresh* below).
 2. **Focus** (`$2`, optional) — a project dir or ticket to center the day on. Default:
    auto-detect the active project (Phase 0).
 3. **Identity** — the current user (for "assigned to me" / "review-requested:@me"
@@ -257,6 +258,19 @@ exhausting the rolling **5-hour usage window** or ignoring your calendar.
    In any other session, the presentation above is the complete output, word for word. Add no
    note about a board, because headless runs and evals compare this output line by line, and
    a note there is a regression.
+
+---
+
+## Refresh
+
+**Conductor sessions: refresh.** This paragraph applies only in a session whose tool list has
+both `mcp__conductor__PublishArtifact` and `mcp__conductor__CreateWorkspace`, loaded or
+deferred. There, read [conductor.md](conductor.md)'s *Refresh* section NOW and follow it.
+Otherwise print
+`` `refresh` updates the digest board in Conductor. Run `/wb:daily-digest` for a new digest. ``
+and stop. In any other session, that line is the complete output, word for word. Add no note
+about a board, because headless runs and evals compare this output line by line, and a note
+there is a regression.
 
 ---
 
