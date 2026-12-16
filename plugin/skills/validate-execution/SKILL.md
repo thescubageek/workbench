@@ -2,7 +2,7 @@
 name: validate-execution
 description: Validate that execution plan was correctly implemented and verify all success criteria
 argument-hint: "[project-directory]"
-allowed-tools: Read, Write, Edit, Glob, Grep, Bash, Task
+allowed-tools: Read, Write, Edit, Glob, Grep, Bash, Task, mcp__conductor__PublishArtifact
 ---
 
 # Validate Execution
@@ -40,7 +40,7 @@ Run this AFTER implementation to ensure quality before merging or deployment.
 
 This stage needs from you: the manual checks only you can run, and your reading of the verdict for each Intent statement.
 
-**Output discipline**: act on barriers silently; don't restate the plan between steps; emit only the artifact and a one-line completion summary.
+**Output discipline**: act on barriers silently; don't restate the plan between steps; emit only the artifact and a one-line completion summary. In a Conductor session, Step 6's embed line follows the summary.
 
 ## Initial Response
 
@@ -226,6 +226,16 @@ If validation fails:
 1. Clearly mark which tasks need completion
 2. Provide specific guidance for fixes
 3. Re-run validation after fixes
+
+**Conductor sessions: the validation view.** This paragraph applies only in a session whose
+tool list has `mcp__conductor__PublishArtifact`, loaded or deferred. There, whether
+validation passed or failed, and after the verdicts are written back to the README, read
+[../../docs/reference/artifact-views.md](../../docs/reference/artifact-views.md) NOW and
+publish the `validation` view from the validation report. The slug is the plan directory
+name. The scripts directory is `${CLAUDE_PLUGIN_ROOT}/scripts`.
+In any other session, the report and the summary are the complete output, word for word. Add
+no note about a view, because headless runs and evals compare this output line by line, and
+a note there is a regression.
 
 ## Important Guidelines
 

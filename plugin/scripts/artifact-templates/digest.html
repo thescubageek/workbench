@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="conductor-embed-aspect" content="16:9">
+<title>Daily digest</title>
+<style>
+  body { margin: 0; padding: 18px 22px; font-family: var(--font-sans, system-ui, sans-serif); font-size: 13px; color: var(--foreground, #111827); background: var(--background, #fff); }
+  header { margin-bottom: 10px; }
+  h1 { font-size: 17px; margin: 0 0 4px; }
+  .sub { color: var(--muted-foreground, #6b7280); font-size: 12px; }
+  .pulse { font-size: 13px; font-variant-numeric: tabular-nums; }
+  .card { background: var(--card, #fff); border: 1px solid var(--border, #d0d4da); border-radius: var(--radius, 8px); padding: 12px 14px; min-width: 0; }
+  .card h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted-foreground, #6b7280); margin: 0 0 8px; }
+  .first { margin-bottom: 12px; padding: 10px 14px; border-left: 4px solid var(--warning, #d97706); }
+  .first h2 { margin-bottom: 4px; color: var(--warning, #d97706); }
+  .first p { margin: 0; font-weight: 600; }
+  .grid { display: grid; grid-template-columns: 2fr 1fr; gap: 14px; }
+  .side { display: grid; gap: 14px; align-content: start; }
+  .wide { margin-top: 14px; }
+  ul { list-style: none; padding: 0; margin: 0; }
+  ul.today li { display: grid; grid-template-columns: 20px 1fr auto; gap: 8px; align-items: baseline; padding: 4px 0; border-top: 1px dashed var(--border, #d0d4da); }
+  ul.today li:first-child { border-top: 0; }
+  .rank { font-weight: 600; font-variant-numeric: tabular-nums; color: var(--muted-foreground, #6b7280); }
+  .bucket { display: block; font-size: 11px; color: var(--muted-foreground, #6b7280); }
+  .chips { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
+  .chip { display: inline-block; font-size: 11px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--border, #d0d4da); font-family: var(--font-mono, ui-monospace, monospace); white-space: nowrap; }
+  .chip.ok { color: var(--success, #16a34a); border-color: color-mix(in oklab, var(--success, #16a34a) 50%, transparent); }
+  .chip.warn { color: var(--warning, #d97706); border-color: color-mix(in oklab, var(--warning, #d97706) 50%, transparent); }
+  .chip.bad { color: var(--destructive, #dc2626); border-color: color-mix(in oklab, var(--destructive, #dc2626) 50%, transparent); }
+  .chip.none { color: var(--muted-foreground, #6b7280); }
+  ul.rows li { padding: 4px 0; font-size: 12px; }
+  ol.waves { margin: 0; padding-left: 20px; }
+  ol.waves li { padding: 3px 0; font-size: 12px; }
+  .note { font-size: 12px; color: var(--muted-foreground, #6b7280); }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="date"></h1>
+  <div class="pulse" id="pulse"></div>
+</header>
+<section class="card first"><h2>First move</h2><p id="first-move"></p></section>
+<div class="grid">
+  <section class="card"><h2>Today (ranked)</h2><ul class="today" id="today"></ul></section>
+  <div class="side">
+    <section class="card"><h2>Needs review</h2><ul class="rows" id="needs-review"></ul></section>
+    <section class="card"><h2>Blocked</h2><ul class="rows" id="blocked"></ul></section>
+    <section class="card"><h2>Progress</h2><ul class="rows" id="progress"></ul></section>
+  </div>
+</div>
+<section class="card wide"><h2>Day plan</h2><ol class="waves" id="waves"></ol></section>
+<script type="application/json" id="wb-data">/*WB-DATA*/</script>
+<script>
+  const d = JSON.parse(document.getElementById('wb-data').textContent);
+  const $ = (id) => document.getElementById(id);
+  const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+
+  $('date').textContent = 'Daily digest — ' + d.date;
+  $('pulse').textContent = d.pulse;
+  $('first-move').textContent = d.first_move;
+
+  const level = (c) => ({ trivial: 'ok', moderate: 'warn', complex: 'bad', critical: 'bad' })[c.toLowerCase()] || 'none';
+  for (const t of d.today) {
+    const li = el('li');
+    const body = el('span', null, t.item);
+    body.append(el('span', 'bucket', t.bucket));
+    const chips = el('span', 'chips');
+    chips.append(el('span', 'chip ' + level(t.complexity), t.complexity), el('span', 'chip none', t.model + ' / ' + t.effort), el('span', 'chip none', 'fan-out: ' + t.fan_out));
+    li.append(el('span', 'rank', t.rank), body, chips);
+    $('today').append(li);
+  }
+  if (!d.today.length) $('today').append(el('li', 'note', 'Nothing ranked for today.'));
+
+  for (const [id, items] of [['needs-review', d.needs_review], ['blocked', d.blocked], ['progress', d.progress]]) {
+    for (const s of items) $(id).append(el('li', null, s));
+    if (!items.length) $(id).append(el('li', 'note', 'None.'));
+  }
+
+  for (const w of d.waves) $('waves').append(el('li', null, w));
+  if (!d.waves.length) $('waves').append(el('li', 'note', 'None.'));
+</script>
+</body>
+</html>

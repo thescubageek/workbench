@@ -1,0 +1,14 @@
+{
+  "target": "1234",
+  "findings": [
+    {
+      "verdict": "REFUTED",
+      "file": "src/cache/invalidate.py",
+      "line": 57,
+      "summary": "The handler drops only the first key when an event names several keys.",
+      "failure_scenario": "An event with keys [a, b] leaves b in the cache.",
+      "category": "correctness"
+    }
+  ],
+  "clear": []
+}

@@ -2,7 +2,7 @@
 name: create-mockup
 description: Research UI patterns and create initial mockup with clarifying questions
 argument-hint: "[project-directory] [feature-description]"
-allowed-tools: Read, Write, Edit, Glob, Grep, Bash, Task
+allowed-tools: Read, Write, Edit, Glob, Grep, Bash, Task, mcp__conductor__PublishArtifact
 ---
 
 # Create Mockup
@@ -22,7 +22,7 @@ directory are gated, and that the fix is to allow the read once or to relaunch w
 
 This stage needs from you: the feature to mock up, answers to the clarifying questions, and keep, remove, or change feedback on each version.
 
-**Output discipline**: act on barriers silently; don't restate the plan between steps; emit only the artifact and a one-line completion summary.
+**Output discipline**: act on barriers silently; don't restate the plan between steps; emit only the artifact and a one-line completion summary. In a Conductor session, Step 7's embed line follows the screenshot.
 
 ## Initial Response
 
@@ -158,6 +158,11 @@ If anything looks off, let me know and I'll adjust.
    - Offer to navigate to similar page for comparison
    - Take screenshot of existing feature
    - Show side-by-side comparison
+
+**Conductor sessions: the mockup view.** This paragraph applies only in a session whose tool list has
+`mcp__conductor__PublishArtifact`, loaded or deferred. There, after the screenshot is shown, read
+[../../docs/reference/artifact-views.md](../../docs/reference/artifact-views.md) NOW and publish the
+`mockup` view of `mockups/v001/mockup.html`. The slug is the plan directory name. The scripts directory is `${CLAUDE_PLUGIN_ROOT}/scripts`. The screenshot stays the fidelity check. In any other session, the preview above is the complete output, word for word. Add no note about a view, because headless runs and evals compare this output line by line, and a note there is a regression.
 
 **Wait for user feedback before proceeding to Step 8.**
 

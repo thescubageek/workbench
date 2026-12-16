@@ -158,6 +158,7 @@ restating, so a rule changes in one place instead of drifting across copies.
 - **`code-review-integration.md`** - What Claude Code's built-in review commands provide, and which parts of that a skill may rely on
 - **`review-ledger.md`** - The findings ledger a review loop appends to between rounds, and the thrash breaker computed from it
 - **`remediation-plan.md`** - What a review round's remediation plan is: where it lives, how a consumer recognises one, the files it has and deliberately lacks, and how Step 8's placeholders resolve
+- **`artifact-views.md`** - When and how a stage publishes a Conductor artifact view: the presence check, the gap line, page directories, the scripts, the template contract, and each view's schema and surface rule
 
 ### Hooks
 
@@ -334,10 +335,17 @@ dictionary.
 ./plugin/scripts/test-quiet     # Contract test for scripts/quiet
 ./plugin/scripts/test-count     # Contract test for scripts/count
 ./plugin/scripts/test-phi-patterns  # Contract test for the PHI scrub patterns in daily-digest
+
+./plugin/scripts/plan-view.py <plan-dir>  # Print a plan's dashboard JSON
+./plugin/scripts/artifact-render.py <view> <json|-> --slug <s>  # Check a view's JSON and write its page
+./plugin/scripts/test-plan-view  # Contract test for plan-view.py
+./plugin/scripts/test-artifact-render  # Contract test for artifact-render.py
 ```
 
 `plugin/scripts/lib_mutate.py` is a library rather than a command: `test-guards --generated`
 imports it to build the mutants. It is the only non-executable file in the directory.
+
+`plugin/scripts/artifact-templates/` holds the view templates the renderer fills. The views need `python3` and a Conductor session, and a stage skips its view without them.
 
 **Requirements**: `markdownlint-cli`, `shellcheck` and `python3`. `check` fails loudly and
 names the install command when one is missing — a gate that silently skips is indistinguishable

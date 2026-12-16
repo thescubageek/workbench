@@ -2,7 +2,7 @@
 name: mockup-iteration
 user-invocable: false
 description: Iterate on UI mockups, capturing keeps/removes/changes with full fidelity. Versions each iteration and maintains decision log.
-allowed-tools: Read, Write, Edit, Glob, Grep, Bash(ls:*, mkdir:*), mcp__plugin_playwright_playwright__browser_navigate, mcp__plugin_playwright_playwright__browser_take_screenshot, mcp__plugin_playwright_playwright__browser_snapshot
+allowed-tools: Read, Write, Edit, Glob, Grep, Bash(ls:*, mkdir:*), mcp__plugin_playwright_playwright__browser_navigate, mcp__plugin_playwright_playwright__browser_take_screenshot, mcp__plugin_playwright_playwright__browser_snapshot, mcp__conductor__PublishArtifact
 triggers:
   - mockup feedback
   - iterate on mockup
@@ -136,6 +136,7 @@ When user confirms or says "next version":
    - Navigate to new mockup.html in Playwright
    - Take screenshot: `mockups/v00[N+1]/preview-v00[N+1].png`
    - Show screenshot to user
+   - **Conductor sessions: the mockup view.** This paragraph applies only in a session whose tool list has `mcp__conductor__PublishArtifact`, loaded or deferred. There, after the screenshot is shown, read [../../docs/reference/artifact-views.md](../../docs/reference/artifact-views.md) NOW and publish the `mockup` view of `mockups/v00[N+1]/mockup.html`. The slug is the plan directory name. The scripts directory is `${CLAUDE_PLUGIN_ROOT}/scripts`. The screenshot stays the fidelity check. In any other session, the screenshot above is the complete output, word for word. Add no note about a view, because headless runs and evals compare this output line by line, and a note there is a regression.
 10. **Update mockup-log.md**:
     - Frontmatter: `current_version: [N+1]`, `last_updated: [date]`
     - Add version entry to Version History
@@ -360,6 +361,8 @@ When user wants to see the current mockup visually:
    This is the HTML mockup with your app's actual styles.
    Any feedback on what to keep, change, or remove?
    ```
+
+5. **Conductor sessions: the mockup view.** This paragraph applies only in a session whose tool list has `mcp__conductor__PublishArtifact`, loaded or deferred. There, after the screenshot is shown and before the user answers, read [../../docs/reference/artifact-views.md](../../docs/reference/artifact-views.md) NOW and publish the `mockup` view of `mockups/v00[N]/mockup.html`. The slug is the plan directory name. The scripts directory is `${CLAUDE_PLUGIN_ROOT}/scripts`. The screenshot stays the fidelity check. In any other session, the screenshot above is the complete output, word for word. Add no note about a view, because headless runs and evals compare this output line by line, and a note there is a regression.
 
 ## Revert and Compare
 

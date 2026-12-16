@@ -1,0 +1,25 @@
+{
+  "target": "1234",
+  "findings": [
+    {
+      "verdict": "CONFIRMED",
+      "file": "src/cache/invalidate.py",
+      "line": 57,
+      "summary": "The handler drops only the first key when an event names several keys.",
+      "failure_scenario": "An event with keys [a, b] leaves b in the cache, so a reader gets the old value of b.",
+      "category": "correctness"
+    },
+    {
+      "verdict": "PLAUSIBLE",
+      "file": "src/events/bus.py",
+      "line": "112-118",
+      "summary": "A retry after a timeout can deliver the same event twice.",
+      "failure_scenario": "A consumer that times out after it processed the event gets it again and counts it twice.",
+      "category": "correctness"
+    }
+  ],
+  "clear": [
+    "Every writer in src/ publishes a change event.",
+    "The cache key format matches the store's primary key."
+  ]
+}

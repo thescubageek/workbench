@@ -1,0 +1,907 @@
+#!/usr/bin/env python3
+"""Contract test for scripts/artifact-render.py, the artifact view renderer.
+
+Every render goes to a temp --root, never the repository's own .context/. Dashboard data is
+built here. The other views read their data from fixtures/artifact-render/.
+"""
+import ast
+import base64
+import copy
+import html
+import importlib.util
+import json
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import zlib
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
+SCRIPT = os.path.join(ROOT, 'plugin/scripts/artifact-render.py')
+PLAN_VIEW = os.path.join(ROOT, 'plugin/scripts/plan-view.py')
+TEMPLATES = os.path.join(ROOT, 'plugin/scripts/artifact-templates')
+FIXTURES = os.path.join(ROOT, 'plugin/scripts/fixtures/artifact-render')
+NEW_VIEWS = ('directions', 'validation', 'findings')
+LIMIT = 8 * 1024 * 1024
+OPEN_TAG = '<script type="application/json" id="wb-data">'
+TIMEOUT = 30
+
+WORK = tempfile.mkdtemp(prefix='test-artifact-render.')
+_n = [0]
+
+
+def new_root():
+    _n[0] += 1
+    d = os.path.join(WORK, f'root{_n[0]}')
+    os.makedirs(d)
+    return d
+
+
+def dashboard():
+    return {
+        'plan': '2026-12-09-demo',
+        'docs': {'research': 'complete', 'design': None, 'tasks': 'in-progress'},
+        'current_phase': '1',
+        'phases': [
+            {'heading': 'Phase 1: A', 'tasks': [
+                {'id': 'P1-T1', 'done': True, 'text': 'one', 'completed': '2026-12-15 10:00'},
+                {'id': 'P1-T2', 'done': False, 'text': 'two', 'completed': None}]},
+            {'heading': 'Phase 2: B', 'tasks': []},
+            {'heading': 'Phase 3: C', 'tasks': [
+                {'id': 'P3-T1', 'done': False, 'text': 'three', 'completed': None}]},
+        ],
+        'counts': {'done': 1, 'open': 2},
+        'intent': {'goal': 'Ship it.', 'statements': [
+            {'id': 'S1', 'text': 'It ships.', 'verdict': 'PASS', 'verdict_date': '2026-12-15'},
+            {'id': 'S2', 'text': 'It works.', 'verdict': None, 'verdict_date': None}]},
+        'journal': [{'time': '2026-12-15 10:00', 'label': 'P1-T1', 'state': 'closed'},
+                    {'time': None, 'label': 'loose', 'state': None}],
+    }
+
+
+def render(view, data=None, slug='demo', root=None, raw=None, src=None, direct=False):
+    root = root or new_root()
+    args = [view, src if src is not None else '-', '--slug', slug, '--root', root]
+    cmd = [SCRIPT] + args if direct else [sys.executable, '-I', SCRIPT] + args
+    stdin = raw if raw is not None else (json.dumps(data) if data is not None else '')
+    r = subprocess.run(cmd, input=stdin, capture_output=True, text=True, encoding='utf-8',
+                       timeout=TIMEOUT)
+    return r, root
+
+
+def files_under(root):
+    out = []
+    for d, _, fs in os.walk(root):
+        out += [os.path.relpath(os.path.join(d, f), root) for f in fs]
+    return sorted(out)
+
+
+def page(root, name):
+    with open(os.path.join(root, '.context', 'artifacts', name, 'index.html'), encoding='utf-8') as f:
+        return f.read()
+
+
+def block(html):
+    start = html.index(OPEN_TAG) + len(OPEN_TAG)
+    return html[start:html.index('</script>', start)]
+
+
+def case_valid():
+    data = dashboard()
+    r, root = render('dashboard', data, slug='2026-12-09-demo', direct=True)
+    name = 'wb-dashboard-2026-12-09-demo'
+    if r.returncode != 0 or r.stdout.strip() != name:
+        return f"exit {r.returncode}, stdout {r.stdout!r}, stderr {r.stderr!r}"
+    want = [os.path.join('.context', 'artifacts', name, 'index.html')]
+    if files_under(root) != want:
+        return f"files {files_under(root)}"
+    got = json.loads(block(page(root, name)))
+    return "" if got == data else "embedded data differs from input"
+
+
+def case_pipeline():
+    plan = os.path.join(WORK, 'pipe', '2026-01-01-pipe')
+    os.makedirs(plan)
+    with open(os.path.join(plan, 'tasks.md'), 'w', encoding='utf-8') as f:
+        f.write("---\nstatus: in-progress\ncurrent_phase: 1\n---\n\n## Phase 1: A\n\n"
+                "- [x] **P1-T1** — one (completed 2026-12-15 10:00)\n- [ ] **P1-T2** — two\n")
+    with open(os.path.join(plan, 'README.md'), 'w', encoding='utf-8') as f:
+        f.write("# P\n\n## Intent\n\n**Goal**: g\n\n- **S1**: one → PASS 2026-12-15\n")
+    pv = subprocess.run([sys.executable, '-I', PLAN_VIEW, plan], capture_output=True, text=True, encoding='utf-8',
+                        timeout=TIMEOUT)
+    if pv.returncode != 0:
+        return f"plan-view exit {pv.returncode}: {pv.stderr.strip()}"
+    r, root = render('dashboard', raw=pv.stdout, slug='2026-01-01-pipe')
+    if r.returncode != 0 or r.stdout.strip() != 'wb-dashboard-2026-01-01-pipe':
+        return f"exit {r.returncode}, stdout {r.stdout!r}, stderr {r.stderr!r}"
+    return "" if json.loads(block(page(root, 'wb-dashboard-2026-01-01-pipe'))) == json.loads(pv.stdout) else "data differs"
+
+
+def refused(r, root, path=None, secret=None):
+    lines = r.stderr.splitlines()
+    if r.returncode != 1:
+        return f"exit {r.returncode}, stderr {r.stderr!r}"
+    if len(lines) != 1 or not lines[0].startswith('artifact-render:'):
+        return f"stderr {r.stderr!r}"
+    if path is not None and not lines[0].startswith('artifact-render: schema: ' + path + ':'):
+        return f"stderr {lines[0]!r} does not name {path}"
+    if secret is not None and (secret in r.stderr or secret in r.stdout):
+        return "the refused value was printed"
+    if files_under(root):
+        return f"files written: {files_under(root)}"
+    return ""
+
+
+def case_invalid_shapes():
+    secret = 'SECRET-VALUE-7731'
+    shapes = []
+    d = dashboard()
+    del d['counts']
+    shapes.append(('counts', d, None))
+    d = dashboard()
+    d['phases'][0]['tasks'][1]['done'] = secret
+    shapes.append(('phases[0].tasks[1].done', d, secret))
+    d = dashboard()
+    d['intent']['statements'][1]['verdict'] = 'MAYBE'
+    shapes.append(('intent.statements[1].verdict', d, 'MAYBE'))
+    d = dashboard()
+    d['phases'][2]['tasks'][0]['completed'] = 12345
+    shapes.append(('phases[2].tasks[0].completed', d, '12345'))
+    for path, data, secret_value in shapes:
+        r, root = render('dashboard', data)
+        err = refused(r, root, path, secret_value)
+        if err:
+            return f"{path}: {err}"
+    return ""
+
+
+def fixture(name):
+    with open(os.path.join(FIXTURES, name + '.json'), encoding='utf-8') as f:
+        return json.load(f)
+
+
+def rendered(view, data, slug):
+    r, root = render(view, data, slug=slug)
+    name = f'wb-{view}-{slug}'
+    if r.returncode != 0 or r.stdout.strip() != name:
+        return f"exit {r.returncode}, stdout {r.stdout!r}, stderr {r.stderr!r}"
+    return "" if json.loads(block(page(root, name))) == data else "embedded data differs from input"
+
+
+TEMPLATE_IDS = {
+    'directions': ('topic', 'chosen-note', 'columns'),
+    'validation': ('plan', 'banner', 'verdicts', 'issues'),
+    'findings': ('target', 'counts', 'findings', 'clear'),
+    'digest': ('date', 'pulse', 'first-move', 'today', 'needs-review', 'progress', 'blocked', 'waves'),
+}
+
+
+def fixture_renders(view):
+    def run():
+        data = fixture(view)
+        r, root = render(view, data, slug='demo')
+        name = f'wb-{view}-demo'
+        if r.returncode != 0 or r.stdout.strip() != name:
+            return f"exit {r.returncode}, stdout {r.stdout!r}, stderr {r.stderr!r}"
+        html = page(root, name)
+        if json.loads(block(html)) != data:
+            return "embedded data differs from input"
+        if '/*WB-DATA*/' in html:
+            return "marker left in the page"
+        if '<meta name="conductor-embed-aspect" content="16:9">' not in html:
+            return "no conductor-embed-aspect meta"
+        missing = [i for i in TEMPLATE_IDS[view] if f'id="{i}"' not in html]
+        return f"placeholder template: no element id {missing}" if missing else ""
+    return run
+
+
+def fixture_refused(view, path, secret):
+    def run():
+        r, root = render(view, src=os.path.join(FIXTURES, f'invalid-{view}.json'))
+        return refused(r, root, path, secret)
+    return run
+
+
+def case_new_view_shapes():
+    shapes = []
+    d = fixture('directions')
+    del d['chosen']
+    shapes.append(('directions', 'chosen', d, None))
+    d = fixture('directions')
+    d['directions'][1]['buys'] = ['SECRET-VALUE-7731']
+    shapes.append(('directions', 'directions[1].buys', d, 'SECRET-VALUE-7731'))
+    d = fixture('validation')
+    d['status'] = 'MOSTLY'
+    shapes.append(('validation', 'status', d, 'MOSTLY'))
+    d = fixture('validation')
+    d['intent_verdicts'][0]['verdict'] = 'SKIPPED'
+    shapes.append(('validation', 'intent_verdicts[0].verdict', d, 'SKIPPED'))
+    d = fixture('validation')
+    d['issues'][2]['severity'] = 'minor'
+    shapes.append(('validation', 'issues[2].severity', d, 'minor'))
+    d = fixture('findings')
+    del d['clear']
+    shapes.append(('findings', 'clear', d, None))
+    d = fixture('findings')
+    d['findings'][0]['failure_scenario'] = None
+    shapes.append(('findings', 'findings[0].failure_scenario', d, None))
+    for view, path, data, secret in shapes:
+        r, root = render(view, data)
+        err = refused(r, root, path, secret)
+        if err:
+            return f"{view} {path}: {err}"
+    return ""
+
+
+def case_empty_lists():
+    d = fixture('findings')
+    d['findings'] = []
+    err = rendered('findings', d, 'empty')
+    if err:
+        return f"findings: {err}"
+    d = fixture('validation')
+    d['intent_verdicts'], d['issues'] = [], []
+    err = rendered('validation', d, 'empty')
+    return f"validation: {err}" if err else ""
+
+
+def case_line_kinds():
+    for value in (42, '42-48'):
+        d = fixture('findings')
+        d['findings'][0]['line'] = value
+        err = rendered('findings', d, 'line')
+        if err:
+            return f"line {value!r}: {err}"
+    for value in (True, 4.5, [1], None):
+        d = fixture('findings')
+        d['findings'][0]['line'] = value
+        r, root = render('findings', d)
+        err = refused(r, root, 'findings[0].line')
+        if err:
+            return f"line {value!r}: {err}"
+    return ""
+
+
+def case_not_json():
+    for label, raw in (('not JSON', '{"plan": '), ('empty stdin', '')):
+        r, root = render('dashboard', raw=raw)
+        err = refused(r, root)
+        if err:
+            return f"{label}: {err}"
+    return ""
+
+
+def case_escape():
+    data = dashboard()
+    data['plan'] = '</script><img src=x onerror=alert(1)>'
+    data['phases'][0]['tasks'][0]['text'] = 'a <!-- b'
+    r, root = render('dashboard', data)
+    if r.returncode != 0:
+        return f"exit {r.returncode}, stderr {r.stderr!r}"
+    text = block(page(root, r.stdout.strip()))
+    if '</' in text or '<!--' in text:
+        return "raw block contains </ or <!--"
+    return "" if json.loads(text) == data else "data differs after escape"
+
+
+def case_long_slug():
+    r, _ = render('dashboard', dashboard(), slug='a' * 99 + '-')
+    name = r.stdout.strip()
+    if r.returncode != 0:
+        return f"exit {r.returncode}"
+    r2, _ = render('dashboard', dashboard(), slug='a' * 50 + ' ' + 'b' * 49)
+    name2 = r2.stdout.strip()
+    for n in (name, name2):
+        if len(n) > 64 or n.endswith('-') or not n.startswith('wb-dashboard-'):
+            return f"name {n!r} ({len(n)} chars)"
+    return ""
+
+
+def case_slug_case():
+    r, _ = render('dashboard', dashboard(), slug='My_Plan Name')
+    return "" if r.returncode == 0 and r.stdout.strip() == 'wb-dashboard-my-plan-name' else f"stdout {r.stdout!r}"
+
+
+def case_size():
+    data = dashboard()
+    data['pad'] = ''
+    r, root = render('dashboard', data, slug='size')
+    if r.returncode != 0:
+        return f"baseline exit {r.returncode}"
+    base = os.path.getsize(os.path.join(root, '.context', 'artifacts', 'wb-dashboard-size', 'index.html'))
+    data['pad'] = 'a' * (LIMIT - base)
+    r, root = render('dashboard', data, slug='size')
+    if r.returncode != 0:
+        return f"at limit: exit {r.returncode}, stderr {r.stderr!r}"
+    if os.path.getsize(os.path.join(root, '.context', 'artifacts', 'wb-dashboard-size', 'index.html')) != LIMIT:
+        return "at-limit page is not exactly 8 MB"
+    data['pad'] += 'a'
+    r, root = render('dashboard', data, slug='size')
+    err = refused(r, root)
+    return f"one byte over: {err}" if err else ""
+
+
+def case_second_render():
+    root = new_root()
+    first = dashboard()
+    second = copy.deepcopy(first)
+    second['plan'] = 'replaced'
+    for data in (first, second):
+        r, _ = render('dashboard', data, slug='again', root=root)
+        if r.returncode != 0:
+            return f"exit {r.returncode}"
+    if files_under(root) != [os.path.join('.context', 'artifacts', 'wb-dashboard-again', 'index.html')]:
+        return f"files {files_under(root)}"
+    return "" if json.loads(block(page(root, 'wb-dashboard-again'))) == second else "index.html not replaced"
+
+
+def case_exit2():
+    checks = [
+        ('unknown view', render('no-such-view', dashboard())),
+        ('missing input file', render('dashboard', src=os.path.join(WORK, 'missing.json'))),
+        ('empty slug', render('dashboard', dashboard(), slug='--__  ')),
+    ]
+    for label, (r, root) in checks:
+        if r.returncode != 2 or r.stdout or files_under(root):
+            return f"{label}: exit {r.returncode}, stdout {r.stdout!r}, stderr {r.stderr!r}"
+    return ""
+
+
+FAKE_ID = 'BM-CA-12345678'
+FAKE_DIGITS = '12345678'
+
+
+def digest():
+    return {
+        'date': '2026-12-15',
+        'pulse': 'Two reviews waiting, one deploy blocked.',
+        'first_move': 'Review TB-2421.',
+        'today': [
+            {'rank': 1, 'item': 'Review TB-2421', 'complexity': 'low', 'model': 'sonnet',
+             'effort': 'medium', 'fan_out': 'none', 'bucket': 'review'},
+            {'rank': 2, 'item': 'Ship #45', 'complexity': 'medium', 'model': 'opus',
+             'effort': 'high', 'fan_out': '2 agents', 'bucket': 'build'}],
+        'progress': ['Merged #44'],
+        'needs_review': ['#45'],
+        'blocked': ['Deploy waits on infra'],
+        'waves': ['Wave 1: TB-2421'],
+    }
+
+
+def put(data, field, value):
+    if field == 'pulse':
+        data['pulse'] = value
+    elif field == 'today[0].item':
+        data['today'][0]['item'] = value
+    elif field == 'waves[0]':
+        data['waves'][0] = value
+    elif field == 'blocked[0]':
+        data['blocked'][0] = value
+    return data
+
+
+def phi_refused(r, root, path):
+    lines = r.stderr.splitlines()
+    if r.returncode != 1:
+        return f"exit {r.returncode}"
+    if lines != [f'artifact-render: PHI pattern in {path}']:
+        return f"stderr has {len(lines)} lines or does not name {path}"
+    if FAKE_DIGITS in r.stderr or FAKE_DIGITS in r.stdout:
+        return "the refused value was printed"
+    if files_under(root):
+        return f"files written: {files_under(root)}"
+    return ""
+
+
+def key_refused(r, root, where):
+    lines = r.stderr.splitlines()
+    if r.returncode != 1:
+        return f"exit {r.returncode}"
+    if lines != [f'artifact-render: schema: {where}: unexpected key']:
+        return f"stderr has {len(lines)} lines or does not say {where}: unexpected key"
+    if FAKE_DIGITS in r.stderr or FAKE_DIGITS in r.stdout:
+        return "the refused key was printed"
+    if files_under(root):
+        return f"files written: {files_under(root)}"
+    return ""
+
+
+def case_digest_valid():
+    return rendered('digest', digest(), 'demo')
+
+
+def case_digest_phi():
+    for value in (FAKE_ID, 'bm ca 12345678'):
+        for field in ('pulse', 'today[0].item', 'waves[0]', 'blocked[0]'):
+            r, root = render('digest', put(digest(), field, value))
+            err = phi_refused(r, root, field)
+            if err:
+                return f"{'canonical' if value == FAKE_ID else 'spaced lowercase'} in {field}: {err}"
+    return ""
+
+
+def case_digest_nfkc():
+    value = 'ＢＭ－ＣＡ－１２３４５６７８'
+    r, root = render('digest', put(digest(), 'pulse', value))
+    return phi_refused(r, root, 'pulse')
+
+
+def case_digest_identifiers_pass():
+    d = digest()
+    d['pulse'] = 'TB-2421 and #45 at 3529ffd0a1b2c3d4e5f60718293a4b5c6d7e8f90'
+    d['today'][0]['item'] = 'TB-2421'
+    d['waves'][0] = '#45'
+    d['blocked'][0] = '3529ffd0a1b2c3d4e5f60718293a4b5c6d7e8f90'
+    return rendered('digest', d, 'ids')
+
+
+def case_digest_id_keys():
+    shapes = []
+    d = digest()
+    d[FAKE_ID] = 'ok'
+    shapes.append(('a top-level key', d, '<root>'))
+    d = digest()
+    d['today'][0][FAKE_ID] = 'ok'
+    shapes.append(('a key in today[0]', d, 'today[0]'))
+    d = digest()
+    d['today'][0][FAKE_ID] = FAKE_ID
+    shapes.append(('a key in today[0] whose value also matches', d, 'today[0]'))
+    for label, data, where in shapes:
+        r, root = render('digest', data)
+        err = key_refused(r, root, where)
+        if err:
+            return f"{label}: {err}"
+    return ""
+
+
+def case_digest_strict():
+    d = digest()
+    d['note'] = 'x'
+    r, root = render('digest', d)
+    return key_refused(r, root, '<root>')
+
+
+def load_renderer():
+    was = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        spec = importlib.util.spec_from_file_location('artifact_render', SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    finally:
+        sys.dont_write_bytecode = was
+    return mod
+
+
+def case_scan_keys():
+    mod = load_renderer()
+    pats = mod.phi_patterns()
+    shapes = [
+        ('a top-level key', {FAKE_ID: 'ok'}, '<root>'),
+        ('a spaced lowercase key', {'bm ca 12345678': 'ok'}, '<root>'),
+        ('a fullwidth key', {'ＢＭ－ＣＡ－１２３４５６７８': 'ok'}, '<root>'),
+        ('a key in today[0]', {'today': [{FAKE_ID: 'ok'}]}, 'today[0]'),
+        ('a key in today[0] whose value also matches', {'today': [{FAKE_ID: FAKE_ID}]}, 'today[0]'),
+    ]
+    for label, data, where in shapes:
+        try:
+            mod.scan(data, pats, '')
+        except mod.Refused as e:
+            if str(e) != f'PHI pattern in {where}':
+                return f"{label}: the line does not name {where}, or names more"
+            continue
+        return f"{label}: not refused"
+    return ""
+
+
+def case_other_view_not_scanned():
+    d = fixture('findings')
+    d['findings'][0]['summary'] = FAKE_ID
+    return rendered('findings', d, 'unscanned')
+
+
+def case_digest_slug():
+    for slug in (FAKE_ID, 'bm ca 12345678', 'BM~CA~12345678'):
+        r, root = render('digest', digest(), slug=slug)
+        err = phi_refused(r, root, '--slug') or ("stdout is not empty" if r.stdout else "")
+        if err:
+            return f"slug of {len(slug)} chars with separator {slug[2]!r}: {err}"
+    return ""
+
+
+def case_digest_date_slug():
+    return rendered('digest', digest(), '2026-12-15')
+
+
+def case_other_view_slug():
+    r, root = render('findings', fixture('findings'), slug=FAKE_ID)
+    name = 'wb-findings-' + FAKE_ID.lower()
+    if r.returncode != 0 or r.stdout.strip() != name:
+        return f"exit {r.returncode}, stderr {r.stderr!r}"
+    return "" if files_under(root) == [os.path.join('.context', 'artifacts', name, 'index.html')] else "no page"
+
+
+def case_other_view_extra_keys():
+    d = fixture('findings')
+    d['note'] = 'x'
+    d['findings'][0][FAKE_ID] = 'x'
+    return rendered('findings', d, 'loose')
+
+
+def moved_tree(sources):
+    tree = os.path.join(new_root(), 'tree')
+    scripts = os.path.join(tree, 'plugin', 'scripts')
+    os.makedirs(scripts)
+    shutil.copy(SCRIPT, scripts)
+    shutil.copytree(TEMPLATES, os.path.join(scripts, 'artifact-templates'))
+    write(os.path.join(tree, 'plugin', 'skills', 'daily-digest', 'sources.md'), sources)
+    return os.path.join(scripts, 'artifact-render.py')
+
+
+def render_moved(sources):
+    root = new_root()
+    cmd = [sys.executable, '-I', moved_tree(sources), 'digest', '-', '--slug', 'demo', '--root', root]
+    return subprocess.run(cmd, input=json.dumps(digest()), capture_output=True, text=True, encoding='utf-8',
+                          timeout=TIMEOUT), root
+
+
+def case_digest_patterns_moved():
+    with open(os.path.join(ROOT, 'plugin/skills/daily-digest/sources.md'), encoding='utf-8') as f:
+        real = f.read()
+    pats = re.search(r'```text\n(.*?)```', real, re.S).group(1)
+    variants = [
+        ('patterns outside any text block', '# Sources\n\n' + pats),
+        ('one pattern in the block', '# Sources\n\n```text\n' + pats.splitlines()[0] + '\n```\n'),
+    ]
+    for label, sources, want in [('the shipped sources.md', real, 0)] + [v + (2,) for v in variants]:
+        r, root = render_moved(sources)
+        if want == 0:
+            if r.returncode != 0:
+                return f"{label}: exit {r.returncode}, stderr {r.stderr!r}"
+        elif r.returncode != 2 or r.stdout or files_under(root):
+            return f"{label}: exit {r.returncode}, stdout {r.stdout!r}, stderr {r.stderr!r}"
+    return ""
+
+
+def case_digest_pattern_broken():
+    with open(os.path.join(ROOT, 'plugin/skills/daily-digest/sources.md'), encoding='utf-8') as f:
+        first = re.search(r'```text\n(.*?)```', f.read(), re.S).group(1).splitlines()[0]
+    broken = '(?i)BM-['
+    r, root = render_moved('# Sources\n\n```text\n' + first + '\n' + broken + '\n```\n')
+    if r.returncode != 2 or r.stdout or files_under(root):
+        return f"exit {r.returncode}, stdout {r.stdout!r}, files {files_under(root)}"
+    if len(r.stderr.splitlines()) != 1:
+        return f"stderr has {len(r.stderr.splitlines())} lines"
+    return "the pattern text was printed" if broken in r.stderr else ""
+
+
+BANNER = os.path.join(TEMPLATES, 'mockup-banner.html')
+REMOVED = '/*WB-REMOVED*/'
+FONTS = '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter">'
+CSS = '.card { color: #123456; }\n'
+
+
+def png():
+    def chunk(kind, data):
+        return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
+    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 1, 1, 8, 2, 0, 0, 0))
+            + chunk(b'IDAT', zlib.compress(b'\x00\xff\x00\x00')) + chunk(b'IEND', b''))
+
+
+def write(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, 'wb' if isinstance(data, bytes) else 'w', encoding=None if isinstance(data, bytes) else 'utf-8',
+              newline=None if isinstance(data, bytes) else '') as f:
+        f.write(data)
+
+
+def render_mockup(src, root, slug='demo'):
+    cmd = [sys.executable, '-I', SCRIPT, 'mockup', src, '--slug', slug, '--root', root]
+    return subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', timeout=TIMEOUT)
+
+
+def banner(names):
+    with open(BANNER, encoding='utf-8') as f:
+        fragment = f.read()
+    return fragment.replace(REMOVED, ''.join(f'<li>{html.escape(n)}</li>' for n in names))
+
+
+DIRTY = ('<!DOCTYPE html>\n<html lang="en">\n<head>\n'
+         '  <!-- <link rel="stylesheet" href="commented.css"> -->\n'
+         '  <link rel="stylesheet" href="styles/app.css">\n'
+         '  <script src="https://cdn.tailwindcss.com"></script>\n'
+         '  ' + FONTS + '\n'
+         '  <link rel="stylesheet" href="../../../outside.css">\n'
+         '  <link rel="stylesheet" href="missing.css">\n'
+         '  <script src="js/app.js"></script>\n'
+         '  <style>.inline { margin: 0; }</style>\n'
+         '  <script>window.x = 1;</script>\n'
+         '</head>\n<body class="p-4">\n'
+         '  <img src="img/dot.png" alt="dot">\n'
+         '  <img src="https://example.com/a.png" alt="ext">\n'
+         '  <img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" alt="inline">\n'
+         '</body>\n</html>\n')
+DIRTY_REMOVED = ['https://cdn.tailwindcss.com', '../../../outside.css', 'missing.css', 'js/app.js']
+
+
+def dirty_mockup():
+    root = new_root()
+    src = os.path.join(root, 'mockups', 'v001', 'mockup.html')
+    write(src, DIRTY)
+    write(os.path.join(root, 'mockups', 'v001', 'styles', 'app.css'), CSS)
+    write(os.path.join(root, 'mockups', 'v001', 'img', 'dot.png'), png())
+    write(os.path.join(root, 'mockups', 'v001', 'js', 'app.js'), 'window.y = 2;\n')
+    write(os.path.join(os.path.dirname(root), 'outside.css'), '.outside { color: red; }\n')
+    r = render_mockup(src, root)
+    if r.returncode != 0 or r.stdout.strip() != 'wb-mockup-demo':
+        raise AssertionError(f"exit {r.returncode}, stdout {r.stdout!r}, stderr {r.stderr!r}")
+    return page(root, 'wb-mockup-demo')
+
+
+def case_mockup_inlines_css():
+    out = dirty_mockup()
+    if f'<style>{CSS}</style>' not in out:
+        return "no <style> holding the CSS text"
+    if 'styles/app.css' in out:
+        return "the local stylesheet link is still there"
+    return "" if '.outside' not in out else "the outside-root stylesheet was inlined"
+
+
+def case_mockup_inlines_png():
+    out = dirty_mockup()
+    m = re.search(r'<img src="data:image/png;base64,([A-Za-z0-9+/=]+)" alt="dot">', out)
+    if not m:
+        return "no data:image/png img"
+    return "" if base64.b64decode(m.group(1)) == png() else "the data: URL does not decode to the PNG"
+
+
+def case_mockup_removes():
+    out = dirty_mockup()
+    if 'cdn.tailwindcss.com"></script>' in out or '<script src' in out:
+        return "a script element with src is still there"
+    for ref in ('href="../../../outside.css"', 'href="missing.css"'):
+        if ref in out:
+            return f"{ref} still in the page"
+    start = out.index('<body class="p-4">') + len('<body class="p-4">')
+    if not out.startswith(banner(DIRTY_REMOVED), start):
+        return "the banner naming each removed reference is not directly after <body>"
+    return ""
+
+
+def case_mockup_keeps():
+    out = dirty_mockup()
+    if FONTS not in out:
+        return "the Google Fonts link is gone"
+    with open(BANNER, encoding='utf-8') as f:
+        fragment = f.read()
+    head, tail = fragment.split(REMOVED)
+    region = out[out.index(head):out.index(tail, out.index(head))]
+    if 'fonts.googleapis.com' in region:
+        return "the Google Fonts link is named in the banner"
+    keep = ['<style>.inline { margin: 0; }</style>', '<script>window.x = 1;</script>',
+            '<img src="https://example.com/a.png" alt="ext">',
+            '<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" alt="inline">',
+            '<!-- <link rel="stylesheet" href="commented.css"> -->']
+    missing = [k for k in keep if k not in out]
+    return f"changed: {missing}" if missing else ""
+
+
+def case_mockup_src_attr():
+    root = new_root()
+    src = os.path.join(root, 'm.html')
+    write(src, '<body>\n<img alt="src=foo" src="p.png">\n<img data-src="z" src=\'p.png\'>\n<img src=p.png>\n</body>\n')
+    write(os.path.join(root, 'p.png'), png())
+    r = render_mockup(src, root)
+    if r.returncode != 0:
+        return f"exit {r.returncode}, stderr {r.stderr!r}"
+    url = '"data:image/png;base64,' + base64.b64encode(png()).decode('ascii') + '"'
+    want = (f'<body>\n<img alt="src=foo" src={url}>\n<img data-src="z" src={url}>\n'
+            f'<img src={url}>\n</body>\n')
+    got = page(root, 'wb-mockup-demo')
+    return "" if got == want else f"page {got[:200]!r}"
+
+
+def case_mockup_clean():
+    root = new_root()
+    src = os.path.join(root, 'mockups', 'v001', 'mockup.html')
+    text = ('<!DOCTYPE html>\r\n<html>\r\n<head>\r\n  ' + FONTS + '\r\n  <style>.a { color: #000; }</style>\r\n'
+            '</head>\r\n<body>\r\n  <p class="a">hi</p>\r\n</body>\r\n</html>\r\n')
+    write(src, text)
+    r = render_mockup(src, root, slug='clean')
+    if r.returncode != 0 or r.stdout.strip() != 'wb-mockup-clean':
+        return f"exit {r.returncode}, stdout {r.stdout!r}, stderr {r.stderr!r}"
+    with open(os.path.join(root, '.context', 'artifacts', 'wb-mockup-clean', 'index.html'), 'rb') as f:
+        got = f.read()
+    return "" if got == text.encode('utf-8') else "a clean mockup is not byte-identical to its source"
+
+
+def case_mockup_no_body():
+    root = new_root()
+    src = os.path.join(root, 'm.html')
+    write(src, '<script src="//cdn.example/a.js"></script><p>x</p>\n')
+    r = render_mockup(src, root)
+    if r.returncode != 0:
+        return f"exit {r.returncode}, stderr {r.stderr!r}"
+    want = banner(['//cdn.example/a.js']) + '<p>x</p>\n'
+    return "" if page(root, 'wb-mockup-demo') == want else "the banner is not at offset 0"
+
+
+def case_mockup_exit():
+    root = new_root()
+    r = render_mockup(os.path.join(root, 'missing.html'), root)
+    if r.returncode != 2 or r.stdout or files_under(root):
+        return f"missing mockup: exit {r.returncode}, stdout {r.stdout!r}, stderr {r.stderr!r}"
+    root = new_root()
+    src = os.path.join(root, 'm.html')
+    write(src, '<link rel="stylesheet" href="big.css"><body></body>')
+    write(os.path.join(root, 'big.css'), 'a' * LIMIT)
+    r = render_mockup(src, root)
+    lines = r.stderr.splitlines()
+    if r.returncode != 1 or r.stdout or len(lines) != 1 or any(
+            f.startswith('.context') for f in files_under(root)):
+        return f"over 8 MB: exit {r.returncode}, stdout {r.stdout!r}, stderr {r.stderr!r}"
+    return ""
+
+
+def case_timeouts():
+    with open(os.path.abspath(__file__), encoding='utf-8') as f:
+        tree = ast.parse(f.read())
+    lines = [n.lineno for n in ast.walk(tree)
+             if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+             and n.func.attr == 'run' and getattr(n.func.value, 'id', None) == 'subprocess'
+             and 'timeout' not in [k.arg for k in n.keywords]]
+    return f"subprocess.run without timeout= at line(s) {lines}" if lines else ""
+
+
+cases = [
+    ("every subprocess.run in this test passes timeout=", case_timeouts),
+    ("valid render: name on stdout, only index.html, data round-trips", case_valid),
+    ("plan-view.py | artifact-render.py dashboard - renders", case_pipeline),
+    ("each invalid shape: exit 1, one schema line with the path, no value, no file", case_invalid_shapes),
+    ("not valid JSON and empty stdin: exit 1, no file", case_not_json),
+    ("</script> and <!-- values: block round-trips, raw text has neither", case_escape),
+    ("a 100-character slug: name at most 64 chars, no trailing -", case_long_slug),
+    ("My_Plan Name -> wb-dashboard-my-plan-name", case_slug_case),
+    ("8 MB: exactly at the limit renders, one byte over is refused", case_size),
+    ("a second render of the same name replaces index.html", case_second_render),
+    ("exit 2: unknown view, missing input file, empty slug", case_exit2),
+    ("each new view: a missing key, a wrong type, a bad enum, a null are refused", case_new_view_shapes),
+    ("an empty findings[] and empty validation lists render", case_empty_lists),
+    ("findings line: an int and a string render; a bool, float, list, null are refused", case_line_kinds),
+    ("digest: a valid digest renders as wb-digest-<slug>", case_digest_valid),
+    ("digest: the canonical and a spaced lowercase ID in pulse, today[0].item, waves[0], blocked[0] "
+     "exit 1, one line naming the path, no value, no page", case_digest_phi),
+    ("digest: a fullwidth ID is refused after NFKC", case_digest_nfkc),
+    ("digest: a Jira key, a PR number and a git SHA pass", case_digest_identifiers_pass),
+    ("digest: an ID as a key, top-level or in today[0], with or without a matching value: exit 1, "
+     "one line naming the parent, no key, no page", case_digest_id_keys),
+    ("digest: a harmless extra top-level key is refused as schema: <root>: unexpected key", case_digest_strict),
+    ("scan: an ID in a key is refused naming the parent path, never the key", case_scan_keys),
+    ("findings: the same ID is not scanned outside the digest view", case_other_view_not_scanned),
+    ("findings: extra keys, one of them the ID, still render outside the digest view",
+     case_other_view_extra_keys),
+    ("digest: an ID in --slug, canonical, spaced lowercase, or made canonical by the page name: exit 1, "
+     "one line naming --slug, empty stdout, no directory", case_digest_slug),
+    ("digest: a date slug renders", case_digest_date_slug),
+    ("findings: the same slug is not scanned outside the digest view", case_other_view_slug),
+    ("digest: a copied tree renders; patterns moved out of the block, or only one, exit 2 with no page",
+     case_digest_patterns_moved),
+    ("digest: a pattern that does not compile exits 2 with one line, no pattern text, no page",
+     case_digest_pattern_broken),
+    ("mockup: a local stylesheet becomes an inline <style>, an outside-root one is not inlined",
+     case_mockup_inlines_css),
+    ("mockup: a local PNG becomes a data:image/png URL that decodes to the file", case_mockup_inlines_png),
+    ("mockup: Tailwind CDN, outside-root, missing and local-script references are removed and named "
+     "in a banner directly after <body>", case_mockup_removes),
+    ("mockup: the Google Fonts link, inline blocks, external and data: images and comments are kept",
+     case_mockup_keeps),
+    ("mockup: an img src is found by attribute, not inside another value; quoted or unquoted",
+     case_mockup_src_attr),
+    ("mockup: a clean mockup has no banner and is byte-identical to its source", case_mockup_clean),
+    ("mockup: with no <body> the banner goes at offset 0", case_mockup_no_body),
+    ("mockup: a missing mockup exits 2; a page over 8 MB exits 1 with no page", case_mockup_exit),
+]
+INVALID_FIXTURES = {
+    'directions': ('directions[0].fails_if', None),
+    'validation': ('intent_verdicts', 'S1 PASS'),
+    'findings': ('findings[0].verdict', 'REFUTED'),
+}
+for view in NEW_VIEWS:
+    path, secret = INVALID_FIXTURES[view]
+    cases.append((f"fixture {view}.json renders the real template: name on stdout, data round-trips, ids present",
+                  fixture_renders(view)))
+    cases.append((f"fixture invalid-{view}.json: exit 1, one schema line naming {path}, no value",
+                  fixture_refused(view, path, secret)))
+cases.append(("fixture digest.json renders the real template: name on stdout, data round-trips, ids present",
+              fixture_renders('digest')))
+
+PORTABILITY_RULES = [
+    ('esm.sh', re.compile(r'esm\.sh')),
+    ('conductor import', re.compile(r"""from\s*["']conductor["']|import\s*\(\s*["']conductor["']\s*\)""")),
+    ('artifact.data', re.compile(r'artifact\.data')),
+    ('innerHTML', re.compile(r'innerHTML|outerHTML|insertAdjacentHTML')),
+    ('http URL', re.compile(r'https?://')),
+    ('protocol-relative URL', re.compile(r"""(?:\b(?:src|href)\s*=\s*|\burl\(\s*)["']?//""")),
+]
+
+
+def portability_violations(text):
+    def line(i):
+        return text.count('\n', 0, i) + 1
+    found = [(rule, line(m.start())) for rule, rx in PORTABILITY_RULES for m in rx.finditer(text)]
+    for m in re.finditer(r'\bvar\(', text):
+        depth, comma, i = 1, False, m.end()
+        while i < len(text) and depth:
+            c = text[i]
+            depth += (c == '(') - (c == ')')
+            comma = comma or (c == ',' and depth == 1)
+            i += 1
+        if not comma:
+            found.append(('var fallback', line(m.start())))
+    return sorted(found, key=lambda f: f[1])
+
+
+def template_case(path):
+    def run():
+        with open(path, encoding='utf-8') as f:
+            found = portability_violations(f.read())
+        return '; '.join(f"{rule} at line {line}" for rule, line in found)
+    return run
+
+
+def planted_case(rule, text):
+    def run():
+        found = [r for r, _ in portability_violations(text)]
+        return "" if found == [rule] else f"found {found}"
+    return run
+
+
+PLANTED = [
+    ('esm.sh', 'import x from "esm.sh/x";'),
+    ('conductor import', 'import { a } from "conductor";'),
+    ('conductor import', "import { a } from 'conductor';"),
+    ('conductor import', 'const c = await import("conductor");'),
+    ('artifact.data', 'const d = artifact.data;'),
+    ('innerHTML', 'el.innerHTML = s;'),
+    ('innerHTML', 'el.outerHTML = s;'),
+    ('innerHTML', "el.insertAdjacentHTML('beforeend', s);"),
+    ('http URL', '<a title="x">http://example.com</a>'),
+    ('http URL', '<link rel="stylesheet" href="https://cdn.example/a.css">'),
+    ('protocol-relative URL', '<script src="//cdn.example/a.js"></script>'),
+    ('protocol-relative URL', "<a href='//cdn.example/'>x</a>"),
+    ('protocol-relative URL', 'body { background: url(//cdn.example/a.png); }'),
+    ('var fallback', 'a { color: var(--a); }'),
+    ('var fallback', 'a { color: var(--a, var(--b)); }'),
+]
+CLEAN = ('a { color: var(--a, var(--b, #fff)); margin: var(--m, calc(1px + 2px)); }\n'
+         '<img src="a.png"><a href="#x">x</a>\nel.textContent = "// not a URL";')
+
+if os.path.isdir(TEMPLATES) and os.listdir(TEMPLATES):
+    for name in sorted(os.listdir(TEMPLATES)):
+        cases.append((f"template {name}: passes the static portability check",
+                      template_case(os.path.join(TEMPLATES, name))))
+else:
+    cases.append(("artifact-templates/ has at least one file", lambda: "no template files"))
+for rule, text in PLANTED:
+    cases.append((f"planted {rule}: {text!r} is caught", planted_case(rule, text)))
+cases.append(("a clean string with nested var() fallbacks passes", lambda: '; '.join(
+    f"{r} at line {n}" for r, n in portability_violations(CLEAN))))
+
+bad = 0
+try:
+    for why, fn in cases:
+        try:
+            err = fn()
+        except Exception as e:
+            err = f"{type(e).__name__}: {e}"
+        if err:
+            bad += 1
+        print(f"  {'✓' if not err else '✗'} {why}{'  — ' + err if err else ''}")
+finally:
+    shutil.rmtree(WORK, ignore_errors=True)
+
+print(f"\ntest-artifact-render: {len(cases) - bad}/{len(cases)} — {'PASS' if not bad else 'FAIL'}")
+sys.exit(1 if bad else 0)

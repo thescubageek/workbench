@@ -1,0 +1,30 @@
+{
+  "topic": "How the cache invalidates entries",
+  "chosen": "Event-driven invalidation",
+  "directions": [
+    {
+      "name": "Time-based expiry",
+      "shape": "Each entry carries a fixed TTL. A reader drops an expired entry and refetches it.",
+      "precedent": "src/cache/session_store.py:40",
+      "buys": "No coupling between writers and the cache.",
+      "costs": "Readers see stale data for up to one TTL after a write.",
+      "fails_if": "A caller needs to read its own write at once."
+    },
+    {
+      "name": "Event-driven invalidation",
+      "shape": "Each writer publishes a change event. The cache drops the matching key when the event arrives.",
+      "precedent": "src/events/bus.py:112",
+      "buys": "Readers see a write within one event delivery.",
+      "costs": "Every writer must publish an event. A missed event leaves a stale entry.",
+      "fails_if": "The event bus drops messages under load."
+    },
+    {
+      "name": "Write-through cache",
+      "shape": "Writes go through the cache, which updates the entry and the store together.",
+      "precedent": "none in this codebase",
+      "buys": "The cache and the store never disagree.",
+      "costs": "Every write path moves behind the cache API.",
+      "fails_if": "A batch job writes to the store directly."
+    }
+  ]
+}

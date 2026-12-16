@@ -2,7 +2,7 @@
 name: help
 description: Reference for the wb workflow, and in a repository with an active plan, where you are and what's next — each document's status, the phase and task position, open questions and pending decisions, what the next stage needs from you, and what the previous stage left undone against the plan's Intent. Use when the user asks where they are, what's next, what a stage needs, or how wb works. Takes an optional topic.
 argument-hint: "[topic]"
-allowed-tools: Read, Glob, Grep, Bash
+allowed-tools: Read, Glob, Grep, Bash, mcp__conductor__PublishArtifact
 ---
 
 # Workbench Help
@@ -73,6 +73,14 @@ it names in full, in this session. Do not answer from the session-start summary 
      Report the other gaps as usual. Then render the requested topic.
    - **Case C, an active plan with an Intent section**: the full report, then the requested
      topic.
+6. **Conductor sessions: the dashboard.** This item applies only in a session whose tool
+   list has `mcp__conductor__PublishArtifact`, loaded or deferred. There, read
+   [../../docs/reference/artifact-views.md](../../docs/reference/artifact-views.md) NOW and
+   publish the `dashboard` view for the plan in the report. The scripts directory is
+   `${CLAUDE_PLUGIN_ROOT}/scripts`. Case A publishes nothing.
+   In any other session, the report above is the complete output, word for word. Add no
+   note about a dashboard, because headless runs and evals compare this output line by
+   line, and a note there is a regression.
 
 **Which output a request gets.** "Where am I", "what's next", "what does the next stage need",
 or a bare `/wb:help` in a repository with an active plan gets the full report. A question
@@ -322,6 +330,7 @@ changes in one place.
 | `docs/reference/code-review-integration.md` | What Claude Code's built-in review commands provide, and which parts of that a skill may rely on |
 | `docs/reference/review-ledger.md` | The findings ledger a review loop appends to between rounds, and the thrash breaker computed from it |
 | `docs/reference/remediation-plan.md` | What a review round's remediation plan is — where it lives, how a consumer recognizes one, what it has and deliberately lacks, and how Step 8's placeholders resolve |
+| `docs/reference/artifact-views.md` | When a stage publishes a Conductor artifact view, the silent skip without the tool, page directories, the publish and embed step, and each view's schema |
 
 ## Core Principles
 

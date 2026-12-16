@@ -1,0 +1,425 @@
+#!/usr/bin/env python3
+"""Contract test for scripts/plan-view.py, the plan dashboard parser.
+
+The dashboard's counts must equal the SessionStart hook's counts. The task patterns are
+extracted FROM THE HOOK at run time, never restated here, and each fixture is run through
+the hook itself so the comparison is against what the hook prints.
+
+Fixtures are built in a temp directory, never kept as markdown on disk, where lint would
+scan them.
+"""
+import ast
+import glob
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
+HOOK = os.path.join(ROOT, 'plugin/hooks/wb-prime.sh')
+SCRIPT = os.path.join(ROOT, 'plugin/scripts/plan-view.py')
+COUNT = os.path.join(ROOT, 'plugin/scripts/count')
+TIMEOUT = 30
+
+hook_src = open(HOOK, encoding='utf-8').read()
+pats = re.findall(r"^(?:done_n|left_n)=\$\(count '([^']*)'", hook_src, re.M)
+if len(pats) < 2:
+    print("  ✗ fewer than 2 task patterns found in wb-prime.sh — has the hook moved?")
+    sys.exit(1)
+print(f"  patterns extracted from wb-prime.sh: {len(pats)}")
+for p in pats:
+    print(f"    {p}")
+
+WORK = tempfile.mkdtemp(prefix='test-plan-view.')
+FM = "---\nstatus: in-progress\ncurrent_phase: 1\n---\n\n"
+
+
+def run_view(plan_dir, direct=False):
+    cmd = [SCRIPT, plan_dir] if direct else [sys.executable, '-I', SCRIPT, plan_dir]
+    r = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', timeout=TIMEOUT)
+    data = json.loads(r.stdout) if r.returncode == 0 else None
+    return r, data
+
+
+def run_hook(cwd):
+    r = subprocess.run(['bash', HOOK], cwd=cwd, capture_output=True, text=True, timeout=TIMEOUT,
+                       input='{"hook_event_name":"SessionStart","source":"startup"}')
+    m = re.search(r'^Position: phase (.*), (\d+) of (\d+) tasks done\.$', r.stdout, re.M)
+    return (m.group(1), int(m.group(2)), int(m.group(3))) if m else None
+
+
+def hook_out(cwd):
+    return subprocess.run(['bash', HOOK], cwd=cwd, capture_output=True, text=True, timeout=TIMEOUT,
+                          input='{"hook_event_name":"SessionStart","source":"startup"}').stdout
+
+
+def fixture(name, body, direct=False, files=None):
+    cwd = os.path.join(WORK, name)
+    plan = os.path.join(cwd, 'docs', 'plans', '2026-01-01-' + name)
+    os.makedirs(plan)
+    for fname, text in [('tasks.md', body)] + sorted((files or {}).items()):
+        with open(os.path.join(plan, fname), 'w', encoding='utf-8') as f:
+            f.write(text)
+    r, data = run_view(plan, direct)
+    if data is None:
+        return None, f"plan-view exit {r.returncode}: {r.stderr.strip()}"
+    pos = run_hook(cwd)
+    if pos is None:
+        return None, "hook printed no Position line"
+    p, d, t = pos
+    n_tasks = sum(len(ph['tasks']) for ph in data['phases'])
+    want_phase = None if p == '?' else p.rstrip()
+    problems = []
+    if data['counts'] != {'done': d, 'open': t - d}:
+        problems.append(f"counts {data['counts']} != hook {d} of {t}")
+    if n_tasks != t:
+        problems.append(f"{n_tasks} tasks in phases != hook total {t}")
+    if data['current_phase'] != want_phase:
+        problems.append(f"current_phase {data['current_phase']!r} != hook {p!r}")
+    return data, "; ".join(problems)
+
+
+def tasks_of(data):
+    return {t['id']: t for ph in data['phases'] for t in ph['tasks']}
+
+
+def case_basic():
+    body = FM + (
+        "## Planning Phase\n\n- [x] **PLAN-1** — research\n\n"
+        "## Phase 1: A\n\n- [x] **P1-T1** — one\n- [ ] **P1-T2** — two\n\n"
+        "## Phase 2: B\n\n- [ ] **P2-T1** — three\n- [ ] not a task\n")
+    data, err = fixture('basic', body, direct=True)
+    if err:
+        return err
+    got = [(ph['heading'], [t['id'] for t in ph['tasks']]) for ph in data['phases']]
+    want = [('Planning Phase', ['PLAN-1']), ('Phase 1: A', ['P1-T1', 'P1-T2']), ('Phase 2: B', ['P2-T1'])]
+    if got != want:
+        return f"phases {got}"
+    if data['plan'] != '2026-01-01-basic' or data['counts'] != {'done': 2, 'open': 2}:
+        return f"plan {data['plan']!r} counts {data['counts']}"
+    return ""
+
+
+def case_ungrouped():
+    body = FM + "- [ ] **P0-T1** — early\n\n## Phase 1: A\n\n- [ ] **P1-T1** — one\n"
+    data, err = fixture('ungrouped', body)
+    if err:
+        return err
+    heads = [(ph['heading'], [t['id'] for t in ph['tasks']]) for ph in data['phases']]
+    return "" if heads == [('Ungrouped', ['P0-T1']), ('Phase 1: A', ['P1-T1'])] else f"phases {heads}"
+
+
+def case_impl_phases():
+    body = FM + ("## Phase 1: A\n\n- [x] **P1-T1** — one\n\n## Implementation Phases\n\n"
+                 "- [ ] **P1-T2** — two\n\n## Phase 2: B\n\n- [ ] **P2-T1** — three\n")
+    data, err = fixture('implphases', body)
+    if err:
+        return err
+    heads = [(ph['heading'], [t['id'] for t in ph['tasks']]) for ph in data['phases']]
+    want = [('Phase 1: A', ['P1-T1', 'P1-T2']), ('Phase 2: B', ['P2-T1'])]
+    return "" if heads == want else f"phases {heads}"
+
+
+def case_continuations():
+    body = FM + ("## Phase 1: A\n\n"
+                 "- [ ] **P1-T1** — one\n      a\n"
+                 "- [ ] **P1-T2** — two\n      a\n      b\n"
+                 "- [ ] **P1-T3** — three\n      a\n      b\n      c\n")
+    data, err = fixture('continuations', body)
+    if err:
+        return err
+    t = tasks_of(data)
+    got = (t['P1-T1']['text'], t['P1-T2']['text'], t['P1-T3']['text'])
+    return "" if got == ('one a', 'two a b', 'three a b c') else f"texts {got}"
+
+
+def case_continuation_ends():
+    body = FM + ("## Phase 1: A\n\n"
+                 "- [ ] **P1-T1** — one\n      a\n\n      orphan\n"
+                 "- [ ] **P1-T2** — two\n      b\n- [ ] **P1-T3** — three\n")
+    data, err = fixture('contends', body)
+    if err:
+        return err
+    t = tasks_of(data)
+    got = (t['P1-T1']['text'], t['P1-T2']['text'], t['P1-T3']['text'])
+    return "" if got == ('one a', 'two b', 'three') else f"texts {got}"
+
+
+def case_digitless():
+    body = FM + "## Phase 1: A\n\n- [ ] **ABC** — x\n- [ ] **P1-T1** — one\n"
+    data, err = fixture('digitless', body)
+    if err:
+        return err
+    ids = list(tasks_of(data))
+    return "" if ids == ['P1-T1'] and data['counts'] == {'done': 0, 'open': 1} else f"ids {ids} counts {data['counts']}"
+
+
+def case_upper_x():
+    body = FM + "## Phase 1: A\n\n- [X] **P1-T1** — x\n- [ ] **P1-T2** — two\n"
+    data, err = fixture('upperx', body)
+    if err:
+        return err
+    ids = list(tasks_of(data))
+    return "" if ids == ['P1-T2'] and data['counts'] == {'done': 0, 'open': 1} else f"ids {ids} counts {data['counts']}"
+
+
+def case_completed():
+    body = FM + ("## Phase 1: A\n\n- [x] **P1-T1** — one\n      more (completed 2026-12-15 13:37)\n"
+                 "- [ ] **P1-T2** — two\n")
+    data, err = fixture('completed', body)
+    if err:
+        return err
+    t = tasks_of(data)
+    got = (t['P1-T1']['text'], t['P1-T1']['completed'], t['P1-T1']['done'],
+           t['P1-T2']['completed'], t['P1-T2']['done'])
+    return "" if got == ('one more', '2026-12-15 13:37', True, None, False) else f"got {got}"
+
+
+def case_current_phase():
+    early = "---\nstatus: in-progress\ncurrent_phase: 2  \n---\n\n## Phase 1: A\n\n- [ ] **P1-T1** — one\n"
+    data, err = fixture('phase-early', early)
+    if err:
+        return err
+    if data['current_phase'] != '2':
+        return f"lines 1-30: current_phase {data['current_phase']!r}"
+    late = "---\nstatus: in-progress\n---\n" + "\n" * 27 + "current_phase: 3\n\n- [ ] **P1-T1** — one\n"
+    data, err = fixture('phase-late', late)
+    if err:
+        return err
+    return "" if data['current_phase'] is None else f"line 31: current_phase {data['current_phase']!r}"
+
+
+def case_exit2():
+    missing = os.path.join(WORK, 'no-such-plan')
+    empty = os.path.join(WORK, 'empty-plan')
+    os.makedirs(empty)
+    for d in (missing, empty):
+        r, _ = run_view(d)
+        lines = r.stderr.splitlines()
+        if r.returncode != 2 or len(lines) != 1 or not lines[0].startswith('plan-view:') or r.stdout:
+            return f"{os.path.basename(d)}: exit {r.returncode}, stderr {r.stderr!r}"
+    return ""
+
+
+ONE_TASK = FM + "## Phase 1: A\n\n- [ ] **P1-T1** — one\n"
+PREAMBLE = ("# Session Journal: x\n\nNewest entry at the top.\n\n```text\n"
+            "## YYYY-MM-DD HH:MM — <task-id or short label> (open)\n\n- **Task/phase**: <ID>\n\n"
+            "## YYYY-MM-DD HH:MM — <task-id or short label> (closed)\n```\n\n"
+            "## [YYYY-MM-DD HH:MM] — label (open)\n\n## <YYYY-MM-DD> — label (open)\n\n"
+            "<!-- Real entries begin below this line, newest first. -->\n\n")
+
+
+def intent_readme(lines, goal="Ship the thing."):
+    return ("# Plan\n\n## Intent\n\n**Goal**: " + goal + "\n\n**Success looks like**:\n\n"
+            + "".join(l + "\n" for l in lines) + "\n**Non-goals**:\n\n- none\n\n"
+            "## Documentation Structure\n\n- **S9**: outside the section → PASS\n")
+
+
+def journal_of(name, entries):
+    text = PREAMBLE + "".join(f"## {e}\n\n- **Task/phase**: x\n\n" for e in entries)
+    data, err = fixture(name, ONE_TASK, files={'journal.md': text})
+    return (None, err) if err else (data['journal'], "")
+
+
+def statements_of(name, lines):
+    data, err = fixture(name, ONE_TASK, files={'README.md': intent_readme(lines)})
+    if err:
+        return None, err
+    return [(s['id'], s['text'], s['verdict'], s['verdict_date']) for s in data['intent']['statements']], ""
+
+
+def case_docs():
+    files = {'research.md': "---\nstatus: complete\n---\n",
+             'design.md': "---\nproject: x\nstatus:   approved  \n---\n"}
+    data, err = fixture('docs', ONE_TASK, files=files)
+    if err:
+        return err
+    if data['docs'] != {'research': 'complete', 'design': 'approved', 'tasks': 'in-progress'}:
+        return f"all present: {data['docs']}"
+    files = {'research.md': "---\nproject: x\n---\n"}
+    data, err = fixture('docs-missing', ONE_TASK, files=files)
+    if err:
+        return err
+    want = {'research': None, 'design': None, 'tasks': 'in-progress'}
+    return "" if data['docs'] == want else f"missing/no status: {data['docs']}"
+
+
+def case_no_intent():
+    data, err = fixture('nointent', ONE_TASK, files={'README.md': "# Plan\n\n## Overview\n\n**Goal**: x\n"})
+    if err:
+        return err
+    if data['intent'] != {'goal': None, 'statements': []}:
+        return f"no section: {data['intent']}"
+    data, err = fixture('noreadme', ONE_TASK)
+    if err:
+        return err
+    return "" if data['intent'] == {'goal': None, 'statements': []} else f"no README: {data['intent']}"
+
+
+def case_verdicts():
+    got, err = statements_of('verdicts', [
+        "- **S1**: One. → PASS 2026-12-15", "- **S2**: Two. → FAIL 2026-12-15",
+        "- **S3**: Three. → DEFERRED 2026-12-15", "- **S4**: Four. → PASS", "- **S5**: Five."])
+    if err:
+        return err
+    want = [('S1', 'One.', 'PASS', '2026-12-15'), ('S2', 'Two.', 'FAIL', '2026-12-15'),
+            ('S3', 'Three.', 'DEFERRED', '2026-12-15'), ('S4', 'Four.', 'PASS', None),
+            ('S5', 'Five.', None, None)]
+    return "" if got == want else f"got {got}"
+
+
+def case_struck():
+    got, err = statements_of('struck', ["- **S1**: One.", "- ~~**S2**: Removed. → FAIL 2026-12-01~~",
+                                        "- **S3**: Three."])
+    if err:
+        return err
+    return "" if [g[0] for g in got] == ['S1', 'S3'] else f"got {got}"
+
+
+def case_pass_in_text():
+    got, err = statements_of('passtext', ["- **S1**: A PASS 2026-12-15 badge shows → PASS in the UI."])
+    if err:
+        return err
+    want = [('S1', 'A PASS 2026-12-15 badge shows → PASS in the UI.', None, None)]
+    return "" if got == want else f"got {got}"
+
+
+def case_placeholders():
+    got, err = journal_of('placeholders', ["2026-12-15 10:00 — real (closed)"])
+    if err:
+        return err
+    return "" if got == [{'time': '2026-12-15 10:00', 'label': 'real', 'state': 'closed'}] else f"got {got}"
+
+
+def case_open_upper():
+    got, err = journal_of('openupper', ["2026-12-15 10:00 — P1-T1 (OPEN)  "])
+    if err:
+        return err
+    return "" if got == [{'time': '2026-12-15 10:00', 'label': 'P1-T1', 'state': 'open'}] else f"got {got}"
+
+
+def case_blocked():
+    got, err = journal_of('blocked', ["2026-12-15 10:00 — P1-T1 [blocked] (open)"])
+    if err:
+        return err
+    return "" if got == [{'time': '2026-12-15 10:00', 'label': 'P1-T1 [blocked]', 'state': 'open'}] else f"got {got}"
+
+
+def case_reopened():
+    got, err = journal_of('reopened', ["2026-12-15 10:00 — P1-T1 reopened (closed)", "2026-12-15 09:00 — no state"])
+    if err:
+        return err
+    want = [{'time': '2026-12-15 10:00', 'label': 'P1-T1 reopened', 'state': 'closed'},
+            {'time': '2026-12-15 09:00', 'label': 'no state', 'state': None}]
+    return "" if got == want else f"got {got}"
+
+
+def case_six():
+    got, err = journal_of('six', [f"2026-12-15 1{9 - i}:00 — E{i} (closed)" for i in range(8)])
+    if err:
+        return err
+    labels = [e['label'] for e in got]
+    return "" if labels == ['E0', 'E1', 'E2', 'E3', 'E4', 'E5'] else f"labels {labels}"
+
+
+def case_hook_parity():
+    goal = "Show a plan's state as a page, " + "rendered from the plan documents on any surface, " * 3
+    for name, entry in [('par-open', "2026-12-15 10:00 — P1-T1 [blocked] (Open)"),
+                        ('par-closed', "2026-12-15 10:00 — reopened P1-T1 (closed)")]:
+        text = PREAMBLE + f"## {entry}\n\n## 2026-12-14 10:00 — older (open)\n"
+        data, err = fixture(name, ONE_TASK, files={'journal.md': text, 'README.md': intent_readme([], goal)})
+        if err:
+            return err
+        out = hook_out(os.path.join(WORK, name))
+        m = re.search(r'^Journal, most recent entry: (.*)$', out, re.M)
+        g = re.search(r'^Goal: (.*)$', out, re.M)
+        if not m or not g:
+            return f"{name}: hook printed no Journal or Goal line"
+        first = data['journal'][0]
+        if not (m.group(1).startswith('## ' + first['time']) and first['label'] in m.group(1)):
+            return f"{name}: journal[0] {first} != hook {m.group(1)!r}"
+        if ('That entry is OPEN' in out) != (first['state'] == 'open'):
+            return f"{name}: state {first['state']!r} disagrees with hook"
+        hook_goal = g.group(1)
+        if not (hook_goal == data['intent']['goal'] or
+                (hook_goal.endswith('…') and data['intent']['goal'].startswith(hook_goal[:-1]))):
+            return f"{name}: goal {data['intent']['goal']!r} != hook {hook_goal!r}"
+    return ""
+
+
+def case_timeouts():
+    with open(os.path.abspath(__file__), encoding='utf-8') as f:
+        tree = ast.parse(f.read())
+    lines = [n.lineno for n in ast.walk(tree)
+             if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+             and n.func.attr == 'run' and getattr(n.func.value, 'id', None) == 'subprocess'
+             and 'timeout' not in [k.arg for k in n.keywords]]
+    return f"subprocess.run without timeout= at line(s) {lines}" if lines else ""
+
+
+cases = [
+    ("every subprocess.run in this test passes timeout=", case_timeouts),
+    ("hook-count parity: Planning Phase, Phase 1, Phase 2", case_basic),
+    ("a task before any phase heading goes to Ungrouped, first", case_ungrouped),
+    ("## Implementation Phases does not start a phase", case_impl_phases),
+    ("one, two and three continuation lines join into text", case_continuations),
+    ("a continuation ends at a blank line and at the next task", case_continuation_ends),
+    ("a digit-less ID is not a task", case_digitless),
+    ("- [X] (uppercase) is not counted", case_upper_x),
+    ("(completed ...) moves from text to completed", case_completed),
+    ("current_phase from lines 1-30 only", case_current_phase),
+    ("exit 2 with one plan-view: line for a missing dir or tasks.md", case_exit2),
+    ("docs: statuses; missing file and no status: line are null", case_docs),
+    ("no README or no Intent section: goal null, statements []", case_no_intent),
+    ("verdict suffixes PASS/FAIL/DEFERRED, with and without a date", case_verdicts),
+    ("a struck-through statement is excluded", case_struck),
+    ("PASS inside the statement text is not a verdict", case_pass_in_text),
+    ("placeholder journal headings are discarded, fenced or not", case_placeholders),
+    ("(OPEN) uppercase is open", case_open_upper),
+    ("[blocked] (open) is open, [blocked] stays in the label", case_blocked),
+    ("a reopened title with (closed) is closed; no suffix is null", case_reopened),
+    ("more than six entries: the six newest, in file order", case_six),
+    ("hook parity: journal newest heading and state, and the Goal", case_hook_parity),
+]
+
+bad = 0
+total = 0
+try:
+    for why, fn in cases:
+        total += 1
+        try:
+            err = fn()
+        except Exception as e:
+            err = f"{type(e).__name__}: {e}"
+        if err:
+            bad += 1
+        print(f"  {'✓' if not err else '✗'} {why}{'  — ' + err if err else ''}")
+
+    plans = sorted(glob.glob(os.path.join(ROOT, 'docs/plans/*/tasks.md')))
+    if not plans:
+        print("  ⊘ skip: no plans under docs/plans")
+    else:
+        total += 1
+        errs = []
+        for tf in plans:
+            r, data = run_view(os.path.dirname(tf))
+            if data is None:
+                errs.append(f"{tf}: exit {r.returncode}")
+                continue
+            want = [int(subprocess.run([COUNT, p, tf], capture_output=True, text=True,
+                                   timeout=TIMEOUT).stdout) for p in pats]
+            got = [data['counts']['done'], data['counts']['open']]
+            if got != want:
+                errs.append(f"{os.path.basename(os.path.dirname(tf))}: {got} != {want}")
+        if errs:
+            bad += 1
+        print(f"  {'✓' if not errs else '✗'} real plans: counts match count on {len(plans)} tasks.md"
+              f"{'  — ' + '; '.join(errs) if errs else ''}")
+finally:
+    shutil.rmtree(WORK, ignore_errors=True)
+
+print(f"\ntest-plan-view: {total - bad}/{total} — {'PASS' if not bad else 'FAIL'}")
+sys.exit(1 if bad else 0)
