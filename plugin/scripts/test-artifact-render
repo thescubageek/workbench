@@ -357,13 +357,16 @@ FAKE_DIGITS = '12345678'
 def digest():
     return {
         'date': '2026-12-15',
+        'updated': '09:42 PST',
         'pulse': 'Two reviews waiting, one deploy blocked.',
         'first_move': 'Review TB-2421.',
         'today': [
             {'rank': 1, 'item': 'Review TB-2421', 'complexity': 'low', 'model': 'sonnet',
-             'effort': 'medium', 'fan_out': 'none', 'bucket': 'review'},
+             'effort': 'medium', 'fan_out': 'none', 'bucket': 'review', 'state': 'not-started',
+             'where': None},
             {'rank': 2, 'item': 'Ship #45', 'complexity': 'medium', 'model': 'opus',
-             'effort': 'high', 'fan_out': '2 agents', 'bucket': 'build'}],
+             'effort': 'high', 'fan_out': '2 agents', 'bucket': 'build', 'state': 'running',
+             'where': 'porto'}],
         'progress': ['Merged #44'],
         'needs_review': ['#45'],
         'blocked': ['Deploy waits on infra'],
@@ -376,6 +379,8 @@ def put(data, field, value):
         data['pulse'] = value
     elif field == 'today[0].item':
         data['today'][0]['item'] = value
+    elif field == 'today[0].where':
+        data['today'][0]['where'] = value
     elif field == 'waves[0]':
         data['waves'][0] = value
     elif field == 'blocked[0]':
@@ -462,6 +467,50 @@ def case_digest_strict():
     d['note'] = 'x'
     r, root = render('digest', d)
     return key_refused(r, root, '<root>')
+
+
+def schema_refused(r, root, line):
+    if r.returncode != 1:
+        return f"exit {r.returncode}"
+    if r.stderr.splitlines() != [f'artifact-render: schema: {line}']:
+        return f"stderr is not the one line schema: {line}"
+    if files_under(root):
+        return f"files written: {files_under(root)}"
+    return ""
+
+
+def case_digest_state_enum():
+    d = digest()
+    d['today'][0]['state'] = 'paused'
+    r, root = render('digest', d)
+    err = schema_refused(r, root, 'today[0].state: expected one of '
+                         'not-started, running, your-turn, done, failed')
+    return err or ("the refused value was printed" if 'paused' in r.stderr else "")
+
+
+def case_digest_where_null():
+    d = digest()
+    d['today'][1]['where'] = None
+    return rendered('digest', d, 'where-null')
+
+
+def case_digest_state_missing():
+    d = digest()
+    del d['today'][0]['state']
+    r, root = render('digest', d)
+    return schema_refused(r, root, 'today[0].state: missing required key')
+
+
+def case_digest_updated_missing():
+    d = digest()
+    del d['updated']
+    r, root = render('digest', d)
+    return schema_refused(r, root, 'updated: missing required key')
+
+
+def case_digest_where_phi():
+    r, root = render('digest', put(digest(), 'today[0].where', FAKE_ID))
+    return phi_refused(r, root, 'today[0].where')
 
 
 def load_renderer():
@@ -779,6 +828,11 @@ cases = [
     ("digest: an ID as a key, top-level or in today[0], with or without a matching value: exit 1, "
      "one line naming the parent, no key, no page", case_digest_id_keys),
     ("digest: a harmless extra top-level key is refused as schema: <root>: unexpected key", case_digest_strict),
+    ("digest: a Today state outside the enum is refused, exit 1, no value printed", case_digest_state_enum),
+    ("digest: where may be null", case_digest_where_null),
+    ("digest: a Today row without state is refused, exit 1", case_digest_state_missing),
+    ("digest: a board without updated is refused, exit 1", case_digest_updated_missing),
+    ("digest: an ID in today[0].where is refused naming the path, never the value", case_digest_where_phi),
     ("scan: an ID in a key is refused naming the parent path, never the key", case_scan_keys),
     ("findings: the same ID is not scanned outside the digest view", case_other_view_not_scanned),
     ("findings: extra keys, one of them the ID, still render outside the digest view",

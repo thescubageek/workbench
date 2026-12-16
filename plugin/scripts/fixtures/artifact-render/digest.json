@@ -1,5 +1,6 @@
 {
   "date": "2026-12-15",
+  "updated": "09:42 PST",
   "pulse": "6 done since yesterday · 2 need your review (1 blocks others) · 5 for today · 1 blocked.",
   "first_move": "Review #48 first: the cache-key fix blocks the release branch, and the change is small. Effort: sonnet / medium → /wb:review-pr #48",
   "today": [
@@ -10,7 +11,9 @@
       "model": "opus",
       "effort": "high",
       "fan_out": "no",
-      "bucket": "sprint P1"
+      "bucket": "sprint P1",
+      "state": "running",
+      "where": "porto"
     },
     {
       "rank": 2,
@@ -19,7 +22,9 @@
       "model": "sonnet",
       "effort": "medium",
       "fan_out": "ok",
-      "bucket": "changes requested"
+      "bucket": "changes requested",
+      "state": "your-turn",
+      "where": null
     },
     {
       "rank": 3,
@@ -28,7 +33,9 @@
       "model": "sonnet",
       "effort": "medium",
       "fan_out": "ok",
-      "bucket": "ready"
+      "bucket": "ready",
+      "state": "not-started",
+      "where": null
     },
     {
       "rank": 4,
@@ -37,7 +44,9 @@
       "model": "haiku",
       "effort": "low",
       "fan_out": "✅ batch",
-      "bucket": "ready"
+      "bucket": "ready",
+      "state": "done",
+      "where": "lisbon"
     },
     {
       "rank": 5,
@@ -46,7 +55,9 @@
       "model": "haiku",
       "effort": "low",
       "fan_out": "✅ batch",
-      "bucket": "chore"
+      "bucket": "chore",
+      "state": "failed",
+      "where": null
     }
   ],
   "progress": [

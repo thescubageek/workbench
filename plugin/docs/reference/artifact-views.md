@@ -343,9 +343,10 @@ cannot be recalled.
 | Field | Type | Content |
 | ----- | ---- | ------- |
 | `date` | string | The digest's date. |
+| `updated` | string | The local time of the publish, with its time zone. |
 | `pulse` | string | The one-line pulse. |
 | `first_move` | string | The single highest-leverage action. |
-| `today[]` | array | Each row has `rank` (integer), `item`, `complexity`, `model`, `effort`, `fan_out` and `bucket` (strings). |
+| `today[]` | array | Each row has `rank` (integer), `item`, `complexity`, `model`, `effort`, `fan_out` and `bucket` (strings). Each row also has `state`, one of `not-started`, `running`, `your-turn`, `done` or `failed`. It also has `where`, the name of the workspace that holds the item's chat, as a string or null. |
 | `progress[]` | array | Each item is one line, as a string. |
 | `needs_review[]` | array | Each item is one line, as a string. |
 | `blocked[]` | array | Each item is one line, as a string. |
