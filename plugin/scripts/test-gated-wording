@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""Contract test for the silence sentence in every Conductor-gated paragraph.
+
+A paragraph that holds `**Conductor sessions: ` must state that the output outside Conductor
+is complete, word for word, and that no note is added. The paragraphs are read from the
+shipped SKILL.md files at run time, never restated here.
+"""
+import glob
+import os
+import re
+import sys
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
+SKILLS = os.path.join(ROOT, 'plugin/skills')
+MARKER = '**Conductor sessions: '
+MIN_COUNT = 8
+SENTENCE = re.compile(
+    r"In any other session, .+? (?:is|are) the complete output, word for word\. Add no note about [^,]+, "
+    r"because headless runs and evals compare this output line by line, and a note there is a "
+    r"regression\.")
+
+
+LIST_ITEM = re.compile(r'^( *)(?:[-*+]|\d+\.) ')
+
+
+def indent(line):
+    return len(line) - len(line.lstrip(' '))
+
+
+def gated_paragraphs(text):
+    lines = text.split('\n')
+    found = []
+    for i, line in enumerate(lines):
+        if MARKER not in line:
+            continue
+        depth = indent(line)
+        para = [line]
+        for nxt in lines[i + 1:]:
+            item = LIST_ITEM.match(nxt)
+            if not nxt.strip() or (item and len(item.group(1)) <= depth):
+                break
+            para.append(nxt)
+        found.append((i + 1, ' '.join(' '.join(para).split())))
+    return found
+
+
+def violation(para):
+    return "" if SENTENCE.search(para) else "no silence sentence"
+
+
+shipped = []
+skill_files = sorted(glob.glob(os.path.join(SKILLS, '*', 'SKILL.md')))
+for path in skill_files:
+    with open(path, encoding='utf-8') as f:
+        for line, para in gated_paragraphs(f.read()):
+            shipped.append((f"{os.path.relpath(path, SKILLS)}:{line}", para))
+print(f"  gated paragraphs found: {len(shipped)}")
+
+GOOD = ("In any other session, the report above is the complete output, word for word. Add no "
+        "note about a view, because headless runs and evals compare this output line by line, "
+        "and a note there is a regression.")
+HEAD = "**Conductor sessions: the view.** This paragraph applies only in Conductor."
+PLANTED_BAD = [
+    ("without the sentence", f"{HEAD}\nPublish the view.\n"),
+    ('with "Add a note"', f"{HEAD}\n{GOOD.replace('Add no note', 'Add a note')}\n"),
+    ("with the sentence split by a list item",
+     f"{HEAD}\nIn any other session, the report above is the complete output, word for word.\n"
+     f"- Add no note about a view, because headless runs and evals compare this output line by "
+     f"line, and a note there is a regression.\n"),
+    ("with a semicolon in place of the second period", f"{HEAD}\n{GOOD[:-1]};\n"),
+]
+PLANTED_GOOD = (f"{HEAD}\nIn any other session, the report above is the complete output, word\n"
+                f"for word. Add no note about a view, because headless runs and evals compare\n"
+                f"this output line by line, and a note there is a regression.\n")
+
+
+def planted_fails(text):
+    def run():
+        paras = gated_paragraphs(text)
+        if len(paras) != 1:
+            return f"extracted {len(paras)} paragraphs, expected 1"
+        return "" if violation(paras[0][1]) else "passed"
+    return run
+
+
+def planted_passes(text):
+    def run():
+        paras = gated_paragraphs(text)
+        if len(paras) != 1:
+            return f"extracted {len(paras)} paragraphs, expected 1"
+        return violation(paras[0][1])
+    return run
+
+
+cases = [(f"at least {MIN_COUNT} shipped gated paragraphs found",
+          lambda: "" if len(shipped) >= MIN_COUNT else f"found {len(shipped)}")]
+for where, para in shipped:
+    cases.append((f"{where}: holds the silence sentence", lambda p=para: violation(p)))
+for why, text in PLANTED_BAD:
+    cases.append((f"planted paragraph {why} fails", planted_fails(text)))
+cases.append(("planted sentence wrapped across three lines passes", planted_passes(PLANTED_GOOD)))
+
+bad = 0
+for why, fn in cases:
+    try:
+        err = fn()
+    except Exception as e:
+        err = f"{type(e).__name__}: {e}"
+    if err:
+        bad += 1
+    print(f"  {'✓' if not err else '✗'} {why}{'  — ' + err if err else ''}")
+
+print(f"\ntest-gated-wording: {len(cases) - bad}/{len(cases)} — {'PASS' if not bad else 'FAIL'}")
+sys.exit(1 if bad else 0)

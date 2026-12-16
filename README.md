@@ -340,6 +340,7 @@ dictionary.
 ./plugin/scripts/artifact-render.py <view> <json|-> --slug <s>  # Check a view's JSON and write its page
 ./plugin/scripts/test-plan-view  # Contract test for plan-view.py
 ./plugin/scripts/test-artifact-render  # Contract test for artifact-render.py
+./plugin/scripts/test-gated-wording  # Contract test for the silence sentence in Conductor-gated paragraphs
 ```
 
 `plugin/scripts/lib_mutate.py` is a library rather than a command: `test-guards --generated`

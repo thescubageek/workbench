@@ -139,7 +139,7 @@ runs before cutting a release.
 ./plugin/scripts/check
 ```
 
-Runs, in order: `shellcheck-gate` (shellcheck ≥ 0.9.0 required), `lint --all`, `check-guards`, `test-guards`, `test-count`, `test-phi-patterns`, `test-quiet`, `test-check`, `test-lint`, `test-prime`, `test-pr-template`, `test-wbte-dictionary`, `test-pr-identity`, `test-plan-view`, `test-artifact-render`, `evals/link_check.py`, `evals/token_check.py`. **Every
+Runs, in order: `shellcheck-gate` (shellcheck ≥ 0.9.0 required), `lint --all`, `check-guards`, `test-guards`, `test-count`, `test-phi-patterns`, `test-quiet`, `test-check`, `test-lint`, `test-prime`, `test-pr-template`, `test-wbte-dictionary`, `test-pr-identity`, `test-plan-view`, `test-artifact-render`, `test-gated-wording`, `evals/link_check.py`, `evals/token_check.py`. **Every
 gate runs even after one fails** — knowing that something is broken is less useful than knowing
 which things are. Exits 0 only if all of them pass.
 
@@ -458,6 +458,14 @@ Contract tests for `artifact-render.py`. Every render goes to a temporary `--roo
 
 ```bash
 ./plugin/scripts/test-artifact-render
+```
+
+### `test-gated-wording`
+
+Contract test for the silence sentence in every Conductor-gated paragraph. It reads each `skills/*/SKILL.md` at run time and finds every paragraph that holds the `**Conductor sessions:` marker. Each paragraph must say that the output outside Conductor is complete, word for word, and that no note is added. A count under 8 fails, so a broken extractor cannot pass by finding nothing. Planted paragraphs check that a missing, changed or split sentence fails. Run after adding or changing a gated paragraph.
+
+```bash
+./plugin/scripts/test-gated-wording
 ```
 
 ### `artifact-templates/`
