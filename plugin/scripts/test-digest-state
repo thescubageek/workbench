@@ -1,0 +1,375 @@
+#!/usr/bin/env python3
+"""Contract test for scripts/digest-state.py, the daily-digest board state script.
+
+State files are built in a temp directory from small helpers, never kept on disk. The only
+PHI-shaped string here is the fictitious BM-CA-12345678.
+"""
+import ast
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
+SCRIPT = os.path.join(ROOT, 'plugin/scripts/digest-state.py')
+TIMEOUT = 30
+FAKE_ID = 'BM-CA-12345678'
+
+WORK = tempfile.mkdtemp(prefix='test-digest-state.')
+_n = [0]
+
+
+def state_path():
+    _n[0] += 1
+    return os.path.join(WORK, f"s{_n[0]}", '2026-12-16.state.json')
+
+
+def run(args, stdin):
+    if not isinstance(stdin, str):
+        stdin = json.dumps(stdin)
+    return subprocess.run([sys.executable, '-I', SCRIPT] + args, input=stdin,
+                          capture_output=True, text=True, timeout=TIMEOUT)
+
+
+def row(rank):
+    return {"rank": rank, "item": f"Item {rank}", "complexity": "medium", "model": "opus",
+            "effort": "high", "fan_out": "none", "bucket": "ship"}
+
+
+def board(ranks):
+    return {"date": "2026-12-16", "pulse": "Steady.", "first_move": "Start item 1.",
+            "today": [row(r) for r in ranks], "progress": [], "needs_review": [],
+            "blocked": [], "waves": []}
+
+
+def item(rank, command=None, branch=None):
+    return {"rank": rank, "command": command, "model": "opus", "effort": "high",
+            "refs": {"ticket": None, "pr": None, "plan": None, "handoff": None,
+                     "branch": branch}}
+
+
+def init_input(ranks, items=None):
+    return {"date": "2026-12-16", "board": board(ranks),
+            "items": items if items is not None else [item(r) for r in ranks]}
+
+
+def read(path):
+    with open(path, encoding='utf-8') as f:
+        return json.load(f)
+
+
+def setup(items):
+    path = state_path()
+    r = run(['init', path], init_input([i['rank'] for i in items], items))
+    if r.returncode != 0:
+        raise RuntimeError(f"init exit {r.returncode}: {r.stderr.strip()}")
+    return path
+
+
+def facts(workspaces=None, sources=None, now="09:42 PST"):
+    return {"now": now, "self_session": None, "workspaces": workspaces,
+            "items": sources or {}}
+
+
+def ws(name, branch, chats):
+    return {"id": f"id-{name}", "name": name, "branch": branch, "state": "ready",
+            "chats": [{"id": f"c{i}", "state": s} for i, s in enumerate(chats)]}
+
+
+def board_state(sources=None, workspaces=None):
+    path = setup([item(1, '/wb:forge TB-1', 'feat/one')])
+    r = run(['board', path], facts(workspaces, sources))
+    if r.returncode != 0:
+        raise RuntimeError(f"board exit {r.returncode}: {r.stderr.strip()}")
+    out = json.loads(r.stdout)
+    row1 = out['today'][0]
+    saved = read(path)['items'][0]
+    if (saved['state'], saved['where']) != (row1['state'], row1['where']):
+        raise RuntimeError(f"state file {saved['state']}/{saved['where']} != board "
+                           f"{row1['state']}/{row1['where']}")
+    return row1['state'], row1['where']
+
+
+def expect_state(want, sources=None, workspaces=None, where=None):
+    got, got_where = board_state(sources, workspaces)
+    if got != want:
+        return f"state {got!r}, want {want!r}"
+    if got_where != where:
+        return f"where {got_where!r}, want {where!r}"
+    return ""
+
+
+def case_init_not_started():
+    path = state_path()
+    r = run(['init', path], init_input([1, 2]))
+    if r.returncode != 0:
+        return f"exit {r.returncode}: {r.stderr.strip()}"
+    data = read(path)
+    for it in data['items']:
+        if (it['launch'], it['state'], it['where']) != (None, 'not-started', None):
+            return f"item {it['rank']}: {it['launch']}/{it['state']}/{it['where']}"
+    if data['board'] != board([1, 2]) or data['date'] != '2026-12-16':
+        return "board or date not stored as given"
+    return ""
+
+
+def case_init_ranks_differ():
+    path = state_path()
+    r = run(['init', path], init_input([1, 2], [item(1), item(3)]))
+    if r.returncode != 2 or not r.stderr.startswith('digest-state: '):
+        return f"exit {r.returncode}, want 2 with a digest-state: line"
+    if os.path.exists(path):
+        return "state file written"
+    return ""
+
+
+def case_init_phi():
+    path = state_path()
+    r = run(['init', path], init_input([1], [item(1, f"/wb:forge {FAKE_ID}")]))
+    if r.returncode != 1:
+        return f"exit {r.returncode}, want 1"
+    if r.stderr.strip() != "digest-state: PHI pattern in items[0].command":
+        return f"stderr {r.stderr.strip()!r}"
+    if FAKE_ID in r.stderr:
+        return "stderr holds the value"
+    if os.path.exists(path):
+        return "state file written"
+    return ""
+
+
+def case_carry_over():
+    path = setup([item(1, '/wb:forge TB-1'), item(2, '/wb:forge TB-2')])
+    data = read(path)
+    launch = {"workspace_id": "w1", "chat_id": "c1", "workspace_name": "lisbon",
+              "kind": "new-workspace", "time": "09:00"}
+    data['items'][0].update(launch=launch, state='running', where='lisbon')
+    data['items'][1].update(launch=dict(launch, workspace_id='w2'), state='running',
+                            where='porto')
+    with open(path, 'w', encoding='utf-8') as f:
+        json.dump(data, f)
+    r = run(['init', path], init_input([1, 2], [item(1, '/wb:forge TB-1'),
+                                                item(2, '/wb:forge TB-9')]))
+    if r.returncode != 0:
+        return f"exit {r.returncode}: {r.stderr.strip()}"
+    a, b = read(path)['items']
+    if (a['launch'], a['state'], a['where']) != (launch, 'running', 'lisbon'):
+        return f"same command did not keep its launch: {a}"
+    if (b['launch'], b['state'], b['where']) != (None, 'not-started', None):
+        return f"new command did not start fresh: {b}"
+    return ""
+
+
+def case_pr_merged():
+    return expect_state('done', {"1": {"pr": {"merged": True}, "jira": None, "plan": None}})
+
+
+def case_jira_closed():
+    return expect_state('done', {"1": {"pr": None, "jira": {"status": "Closed"}, "plan": None}})
+
+
+def case_plan_done():
+    return expect_state('done', {"1": {"pr": None, "jira": None,
+                                       "plan": {"open": 0, "done": 3}}})
+
+
+def case_running():
+    return expect_state('running', workspaces=[ws('lisbon', 'feat/one', ['idle', 'running'])],
+                        where='lisbon')
+
+
+def case_idle():
+    return expect_state('your-turn', workspaces=[ws('lisbon', 'feat/one', ['idle'])],
+                        where='lisbon')
+
+
+def case_waiting():
+    return expect_state('your-turn', workspaces=[ws('lisbon', 'feat/one', ['waiting_for_user'])],
+                        where='lisbon')
+
+
+def case_no_chats():
+    return expect_state('not-started', workspaces=[ws('lisbon', 'feat/one', [])],
+                        where='lisbon')
+
+
+def case_merged_beats_running():
+    return expect_state('done', {"1": {"pr": {"merged": True}, "jira": None, "plan": None}},
+                        [ws('lisbon', 'feat/one', ['running'])], where='lisbon')
+
+
+def case_updated():
+    path = setup([item(1)])
+    r = run(['board', path], facts(now="17:05 CET"))
+    if r.returncode != 0:
+        return f"exit {r.returncode}: {r.stderr.strip()}"
+    out = json.loads(r.stdout)
+    if out.get('updated') != "17:05 CET":
+        return f"updated {out.get('updated')!r}"
+    if r.stdout.strip() != json.dumps(out, sort_keys=True):
+        return "output is not json.dumps(..., sort_keys=True)"
+    want = dict(board([1]), updated="17:05 CET")
+    want['today'][0].update(state='not-started', where=None)
+    if out != want:
+        return "board is not the stored board plus updated, state and where"
+    return ""
+
+
+def case_exit2():
+    errs = []
+    missing = os.path.join(WORK, 'missing', 'x.state.json')
+    r = run(['board', missing], facts())
+    if r.returncode != 2 or not r.stderr.startswith('digest-state: '):
+        errs.append(f"missing state file: exit {r.returncode}")
+    path = setup([item(1)])
+    r = run(['board', path], "not json")
+    if r.returncode != 2 or not r.stderr.startswith('digest-state: '):
+        errs.append(f"board stdin not JSON: exit {r.returncode}")
+    r = run(['init', state_path()], "not json")
+    if r.returncode != 2:
+        errs.append(f"init stdin not JSON: exit {r.returncode}")
+    r = run(['nope', path], facts())
+    if r.returncode != 2:
+        errs.append(f"unknown subcommand: exit {r.returncode}")
+    return '; '.join(errs)
+
+
+def shape_refused(r):
+    if r.returncode != 2:
+        return f"exit {r.returncode}, want 2"
+    lines = r.stderr.splitlines()
+    if len(lines) != 1 or not lines[0].startswith('digest-state: '):
+        return "stderr is not one digest-state: line"
+    if r.stdout:
+        return "stdout is not empty"
+    return ""
+
+
+def raw(path):
+    with open(path, encoding='utf-8') as f:
+        return f.read()
+
+
+def case_board_facts_shape():
+    errs = []
+    path = setup([item(1, '/wb:forge TB-1', 'feat/one')])
+    before = raw(path)
+    lisbon = ws('lisbon', 'feat/one', [])
+    for label, f in (
+            ("a list facts.items value", facts(sources={"1": [1]})),
+            ("a string facts.items value", facts(sources={"1": "s"})),
+            ("an integer chats", facts(workspaces=[dict(lisbon, chats=1)]))):
+        err = shape_refused(run(['board', path], f))
+        if not err and raw(path) != before:
+            err = "state file changed"
+        if err:
+            errs.append(f"{label}: {err}")
+    return '; '.join(errs)
+
+
+def case_board_state_shape():
+    errs = []
+
+    def string_item(data):
+        data['items'][0] = 's'
+
+    def string_refs(data):
+        data['items'][0]['refs'] = 's'
+
+    def string_row(data):
+        data['board']['today'][0] = 's'
+
+    for label, change in (("a string items entry", string_item),
+                          ("a string refs", string_refs),
+                          ("a string Today row", string_row)):
+        path = setup([item(1, '/wb:forge TB-1', 'feat/one')])
+        data = read(path)
+        change(data)
+        with open(path, 'w', encoding='utf-8') as f:
+            json.dump(data, f)
+        before = raw(path)
+        err = shape_refused(run(['board', path], facts(workspaces=[])))
+        if not err and raw(path) != before:
+            err = "state file changed"
+        if err:
+            errs.append(f"{label}: {err}")
+    return '; '.join(errs)
+
+
+def case_init_rank_types():
+    errs = []
+    for label, ranks in (("mixed int and str ranks", [1, "2"]),
+                         ("list ranks", [[1]]),
+                         ("a boolean rank", [True])):
+        path = state_path()
+        err = shape_refused(run(['init', path], init_input(ranks)))
+        if not err and os.path.exists(path):
+            err = "state file written"
+        if err:
+            errs.append(f"{label}: {err}")
+    return '; '.join(errs)
+
+
+def case_init_command_list():
+    path = state_path()
+    err = shape_refused(run(['init', path], init_input([1], [item(1, ['/wb:forge TB-1'])])))
+    if not err and os.path.exists(path):
+        err = "state file written"
+    return err
+
+
+def case_timeouts():
+    with open(os.path.abspath(__file__), encoding='utf-8') as f:
+        tree = ast.parse(f.read())
+    lines = [n.lineno for n in ast.walk(tree)
+             if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+             and n.func.attr == 'run' and getattr(n.func.value, 'id', None) == 'subprocess'
+             and 'timeout' not in [k.arg for k in n.keywords]]
+    return f"subprocess.run without timeout= at line(s) {lines}" if lines else ""
+
+
+cases = [
+    ("every subprocess.run in this test passes timeout=", case_timeouts),
+    ("init writes each item as not-started, launch and where null", case_init_not_started),
+    ("init: items ranks that differ from board.today exit 2, nothing written",
+     case_init_ranks_differ),
+    ("init: a PHI string exits 1, names the path not the value, nothing written",
+     case_init_phi),
+    ("init over today's state keeps a launch by equal command; a new command starts fresh",
+     case_carry_over),
+    ("rule 2: a merged PR is done", case_pr_merged),
+    ("rule 2: Jira Closed is done", case_jira_closed),
+    ("rule 2: plan open 0, done 3 is done", case_plan_done),
+    ("rule 5: a running chat is running", case_running),
+    ("rule 6: an idle chat is your-turn", case_idle),
+    ("rule 6: a waiting_for_user chat is your-turn", case_waiting),
+    ("rule 7: no chats is not-started", case_no_chats),
+    ("rule order: a merged PR beats a running chat", case_merged_beats_running),
+    ("updated equals facts.now; output is sorted JSON", case_updated),
+    ("exit 2: missing state file, stdin not JSON, unknown subcommand", case_exit2),
+    ("board: wrong-shape facts exit 2 with one line, state file unchanged",
+     case_board_facts_shape),
+    ("board: a wrong-shape state file exits 2 with one line, state file unchanged",
+     case_board_state_shape),
+    ("init: ranks that are not all integers exit 2, nothing written", case_init_rank_types),
+    ("init: a list command exits 2, nothing written", case_init_command_list),
+]
+
+bad = 0
+total = 0
+try:
+    for why, fn in cases:
+        total += 1
+        try:
+            err = fn()
+        except Exception as e:
+            err = f"{type(e).__name__}: {e}"
+        if err:
+            bad += 1
+        print(f"  {'✓' if not err else '✗'} {why}{'  — ' + err if err else ''}")
+finally:
+    shutil.rmtree(WORK, ignore_errors=True)
+
+print(f"\ntest-digest-state: {total - bad}/{total} — {'PASS' if not bad else 'FAIL'}")
+sys.exit(1 if bad else 0)
