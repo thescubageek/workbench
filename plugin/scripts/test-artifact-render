@@ -175,7 +175,7 @@ TEMPLATE_IDS = {
     'directions': ('topic', 'chosen-note', 'columns'),
     'validation': ('plan', 'banner', 'verdicts', 'issues'),
     'findings': ('target', 'counts', 'findings', 'clear'),
-    'digest': ('date', 'pulse', 'first-move', 'today', 'needs-review', 'progress', 'blocked', 'waves'),
+    'digest': ('date', 'pulse', 'first-move', 'today', 'needs-review', 'progress', 'blocked', 'waves', 'updated'),
 }
 
 
@@ -508,6 +508,13 @@ def case_digest_updated_missing():
     return schema_refused(r, root, 'updated: missing required key')
 
 
+def case_digest_template_footer():
+    with open(os.path.join(TEMPLATES, 'digest.html'), encoding='utf-8') as f:
+        text = f.read()
+    missing = [s for s in ('Updated ', '/wb:daily-digest refresh') if s not in text]
+    return f"digest template lacks {missing}" if missing else ""
+
+
 def case_digest_where_phi():
     r, root = render('digest', put(digest(), 'today[0].where', FAKE_ID))
     return phi_refused(r, root, 'today[0].where')
@@ -832,6 +839,7 @@ cases = [
     ("digest: where may be null", case_digest_where_null),
     ("digest: a Today row without state is refused, exit 1", case_digest_state_missing),
     ("digest: a board without updated is refused, exit 1", case_digest_updated_missing),
+    ("digest: the template carries the Updated footer and the refresh command", case_digest_template_footer),
     ("digest: an ID in today[0].where is refused naming the path, never the value", case_digest_where_phi),
     ("scan: an ID in a key is refused naming the parent path, never the key", case_scan_keys),
     ("findings: the same ID is not scanned outside the digest view", case_other_view_not_scanned),
