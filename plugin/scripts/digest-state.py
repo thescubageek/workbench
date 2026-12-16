@@ -18,17 +18,32 @@ artifact-render.py's patterns. Each item gets launch null, state "not-started", 
 Over an existing state file, an item whose non-null command equals an old item's command keeps
 that item's launch, state and where.
 
-board: stdin is {"now", "self_session", "workspaces": [...] | null, "items": {"<rank>":
-{"pr", "jira", "plan"}}}. Per item, the first rule that holds sets the state:
-  done         pr.merged is true, or jira.status lowercased is done, closed or resolved, or
-               plan.open is 0 and plan.done is above 0
-  running      one of the item's chats is running
-  your-turn    one of the item's chats is idle or waiting_for_user
-  not-started
-The item's workspace is the one workspace whose branch equals refs.branch; its chats are that
-workspace's chats. where is that workspace's name when workspaces is a list, else the old
-where. The new state and where are written to the state file. stdout is the state file's
-board with updated = facts.now and state and where on each Today row, as sorted JSON.
+board: stdin is {"now", "self_session", "workspaces": [...] | null | {"error"}, "items":
+{"<rank>": {"pr", "jira", "plan"}}}. Each source may be null or {"error"}. Any other
+workspaces value exits 2.
+An item's workspace is the one whose id equals launch.workspace_id when it has a launch.
+Without one, it is the one workspace whose branch equals refs.branch, or with no refs.branch
+the one whose branch starts with "<refs.ticket>/". Archived and failed workspaces never match
+by branch. Zero or several matches give no workspace. The item's chats are its workspace's
+chats without the self_session chat.
+Per item, the first rule that holds sets the state:
+  1 out of scope  the rank is not in facts.items and workspaces is not a list: keep the old
+                  state and where
+  2 done          pr.merged is true, or jira.status lowercased is done, closed or resolved,
+                  or plan.open is 0 and plan.done is above 0, or the old state is done and
+                  the rank is not in facts.items
+  3 failed read   a source or workspaces is {"error"}: keep the old state and where, and print
+                  `digest-state: item <rank>: <source> read failed` on stderr, exit 0
+  4 failed        the item has a launch, and its workspace is absent, or in state failed, or
+                  the launch.chat_id chat is in state error
+  5 running       one of the item's chats is running
+  6 your-turn     one of the item's chats is idle or waiting_for_user
+  7 not-started
+Rules 4 to 7 need workspaces as a list. where is the workspace's name when workspaces is a
+list, else the old where. Each new where is scanned for PHI. A match exits 1 with
+`PHI pattern in items[<i>].where` and writes nothing. The new state and where are written to
+the state file. stdout is the state file's board with updated = facts.now and state and where
+on each Today row, as sorted JSON.
 """
 import importlib.util
 import json
@@ -163,25 +178,58 @@ def is_done(src):
 
 
 def workspace_of(item, workspaces):
-    branch = (item.get('refs') or {}).get('branch')
-    if branch is None:
-        return None
-    found = [w for w in workspaces if isinstance(w, dict) and w.get('branch') == branch]
+    live = [w for w in workspaces if isinstance(w, dict)]
+    launch = item.get('launch')
+    refs = item.get('refs') or {}
+    if isinstance(launch, dict):
+        found = [w for w in live if w.get('id') == launch.get('workspace_id')]
+    else:
+        live = [w for w in live if w.get('state') not in ('archived', 'failed')]
+        branch, ticket = refs.get('branch'), refs.get('ticket')
+        if branch is not None:
+            found = [w for w in live if w.get('branch') == branch]
+        elif isinstance(ticket, str) and ticket:
+            found = [w for w in live if isinstance(w.get('branch'), str)
+                     and w['branch'].startswith(f"{ticket}/")]
+        else:
+            found = []
     return found[0] if len(found) == 1 else None
 
 
-def next_state(item, src, workspaces):
+def is_error(value):
+    return isinstance(value, dict) and 'error' in value
+
+
+def next_state(item, src, in_scope, workspaces, self_session, warnings):
+    old = (item.get('state'), item.get('where'))
     listed = isinstance(workspaces, list)
+    if not in_scope and not listed:
+        return old
     ws = workspace_of(item, workspaces) if listed else None
     where = (ws or {}).get('name') if listed else item.get('where')
-    if is_done(src):
+    if is_done(src) or (old[0] == 'done' and not in_scope):
         return 'done', where
+    failed = [k for k in ('pr', 'jira', 'plan') if is_error(src.get(k))]
+    if is_error(workspaces):
+        failed.append('workspaces')
+    if failed:
+        warnings += [f"digest-state: item {item.get('rank')}: {source} read failed"
+                     for source in failed]
+        return old
     if not listed:
         return 'not-started', where
-    chats = [c.get('state') for c in (ws or {}).get('chats') or [] if isinstance(c, dict)]
-    if 'running' in chats:
+    chats = [c for c in (ws or {}).get('chats') or []
+             if isinstance(c, dict) and (self_session is None or c.get('id') != self_session)]
+    launch = item.get('launch')
+    if isinstance(launch, dict):
+        launch_chat = [c for c in chats if c.get('id') == launch.get('chat_id')]
+        if ws is None or ws.get('state') == 'failed' \
+                or any(c.get('state') == 'error' for c in launch_chat):
+            return 'failed', where
+    states = [c.get('state') for c in chats]
+    if 'running' in states:
         return 'running', where
-    if 'idle' in chats or 'waiting_for_user' in chats:
+    if 'idle' in states or 'waiting_for_user' in states:
         return 'your-turn', where
     return 'not-started', where
 
@@ -193,10 +241,20 @@ def cmd_board(path):
         fail("facts are not the expected shape")
     sources = facts.get('items') or {}
     workspaces = facts.get('workspaces')
+    if not (workspaces is None or isinstance(workspaces, list) or is_error(workspaces)):
+        fail("facts are not the expected shape")
+    renderer = load_renderer()
+    pats = renderer.phi_patterns()
     by_rank = {}
-    for item in state['items']:
-        src = sources.get(str(item.get('rank'))) or {}
-        item['state'], item['where'] = next_state(item, src, workspaces)
+    warnings = []
+    for i, item in enumerate(state['items']):
+        key = str(item.get('rank'))
+        src = sources.get(key) or {}
+        item['state'], item['where'] = next_state(item, src, key in sources, workspaces,
+                                                  facts.get('self_session'), warnings)
+        if isinstance(item['where'], str) and renderer.matches(item['where'], pats):
+            print(f"digest-state: PHI pattern in items[{i}].where", file=sys.stderr)
+            sys.exit(1)
         by_rank[item.get('rank')] = item
     board = dict(state['board'], updated=facts.get('now'))
     rows = []
@@ -206,6 +264,8 @@ def cmd_board(path):
     board['today'] = rows
     out = json.dumps(board, sort_keys=True)
     write_state(path, state)
+    for line in warnings:
+        print(line, file=sys.stderr)
     print(out)
 
 

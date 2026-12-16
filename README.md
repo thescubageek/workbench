@@ -341,6 +341,8 @@ dictionary.
 ./plugin/scripts/test-plan-view  # Contract test for plan-view.py
 ./plugin/scripts/test-artifact-render  # Contract test for artifact-render.py
 ./plugin/scripts/test-gated-wording  # Contract test for the silence sentence in Conductor-gated paragraphs
+./plugin/scripts/digest-state.py <init|board> <state-file>  # Keep the digest state file and print the board JSON
+./plugin/scripts/test-digest-state  # Contract test for digest-state.py
 ```
 
 `plugin/scripts/lib_mutate.py` is a library rather than a command: `test-guards --generated`

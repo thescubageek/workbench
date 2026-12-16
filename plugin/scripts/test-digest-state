@@ -14,6 +14,7 @@ import tempfile
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
 SCRIPT = os.path.join(ROOT, 'plugin/scripts/digest-state.py')
+RENDERER = os.path.join(ROOT, 'plugin/scripts/artifact-render.py')
 TIMEOUT = 30
 FAKE_ID = 'BM-CA-12345678'
 
@@ -44,9 +45,9 @@ def board(ranks):
             "blocked": [], "waves": []}
 
 
-def item(rank, command=None, branch=None):
+def item(rank, command=None, branch=None, ticket=None):
     return {"rank": rank, "command": command, "model": "opus", "effort": "high",
-            "refs": {"ticket": None, "pr": None, "plan": None, "handoff": None,
+            "refs": {"ticket": ticket, "pr": None, "plan": None, "handoff": None,
                      "branch": branch}}
 
 
@@ -319,6 +320,194 @@ def case_init_command_list():
     return err
 
 
+LAUNCH = {"workspace_id": "id-lisbon", "chat_id": "c0", "workspace_name": "lisbon",
+          "kind": "new-workspace", "time": "09:00"}
+NO_SOURCES = {"pr": None, "jira": None, "plan": None}
+
+
+def stored(it, **old):
+    path = setup([it])
+    data = read(path)
+    data['items'][0].update(old)
+    with open(path, 'w', encoding='utf-8') as f:
+        json.dump(data, f)
+    return path
+
+
+def board_one(path, f):
+    r = run(['board', path], f)
+    if r.returncode != 0:
+        raise RuntimeError(f"board exit {r.returncode}: {r.stderr.strip()}")
+    row1 = json.loads(r.stdout)['today'][0]
+    saved = read(path)['items'][0]
+    if (saved['state'], saved['where']) != (row1['state'], row1['where']):
+        raise RuntimeError(f"state file {saved['state']}/{saved['where']} != board "
+                           f"{row1['state']}/{row1['where']}")
+    return row1['state'], row1['where'], r.stderr
+
+
+def want(got, state, where):
+    if got[:2] != (state, where):
+        return f"got {got[0]!r}/{got[1]!r}, want {state!r}/{where!r}"
+    return ""
+
+
+def case_done_absent():
+    path = stored(item(1, '/wb:forge TB-1', 'feat/one'), state='done', where='lisbon')
+    return want(board_one(path, facts([ws('lisbon', 'feat/one', ['running'])])),
+                'done', 'lisbon')
+
+
+def case_board_phi_where():
+    path = setup([item(1, '/wb:forge TB-1', 'feat/one')])
+    before = raw(path)
+    r = run(['board', path], facts([ws(FAKE_ID, 'feat/one', ['idle'])]))
+    if r.returncode != 1:
+        return f"exit {r.returncode}, want 1"
+    if r.stderr.strip() != "digest-state: PHI pattern in items[0].where":
+        return f"stderr {r.stderr.strip()!r}"
+    if FAKE_ID in r.stderr or FAKE_ID in r.stdout:
+        return "the value was printed"
+    if raw(path) != before:
+        return "state file changed"
+    return ""
+
+
+def case_launch_beats_branch():
+    path = stored(item(1, '/wb:forge TB-1', 'feat/one'),
+                  launch=dict(LAUNCH, workspace_id='id-porto', workspace_name='porto'))
+    return want(board_one(path, facts([ws('lisbon', 'feat/one', ['idle']),
+                                       ws('porto', 'feat/two', ['running'])])),
+                'running', 'porto')
+
+
+def case_ticket_prefix():
+    path = setup([item(1, '/wb:forge TB-2421', None, 'TB-2421')])
+    return want(board_one(path, facts([ws('lisbon', 'TB-24210/other', ['running']),
+                                       ws('porto', 'TB-2421/combobox', ['idle'])])),
+                'your-turn', 'porto')
+
+
+def case_two_branch_matches():
+    path = setup([item(1, '/wb:forge TB-1', 'feat/one')])
+    return want(board_one(path, facts([ws('lisbon', 'feat/one', ['running']),
+                                       ws('porto', 'feat/one', ['idle'])])),
+                'not-started', None)
+
+
+def case_archived():
+    path = setup([item(1, '/wb:forge TB-1', 'feat/one')])
+    return want(board_one(path, facts([dict(ws('lisbon', 'feat/one', ['running']),
+                                            state='archived')])),
+                'not-started', None)
+
+
+def case_self_session():
+    path = setup([item(1, '/wb:forge TB-1', 'feat/one')])
+    f = facts([ws('lisbon', 'feat/one', ['running'])])
+    f['self_session'] = 'c0'
+    return want(board_one(path, f), 'not-started', 'lisbon')
+
+
+def case_out_of_scope():
+    errs = []
+    for label, w in (("workspaces null", None), ("workspaces error", {"error": "x"})):
+        path = stored(item(1, '/wb:forge TB-1', 'feat/one'), state='your-turn', where='lisbon')
+        got = board_one(path, facts(w))
+        err = want(got, 'your-turn', 'lisbon') or (got[2] and f"stderr {got[2]!r}")
+        if err:
+            errs.append(f"{label}: {err}")
+    return '; '.join(errs)
+
+
+def case_failed_reads():
+    errs = []
+    secret = 'SECRET-VALUE-7731'
+    running = [ws('lisbon', 'feat/one', ['running'])]
+    for source in ('pr', 'jira', 'plan', 'workspaces'):
+        path = stored(item(1, '/wb:forge TB-1', 'feat/one'), state='your-turn', where='porto')
+        if source == 'workspaces':
+            f = facts({"error": secret}, {"1": NO_SOURCES})
+        else:
+            f = facts(running, {"1": dict(NO_SOURCES, **{source: {"error": secret}})})
+        got = board_one(path, f)
+        err = want(got, 'your-turn', 'porto')
+        if not err and got[2] != f"digest-state: item 1: {source} read failed\n":
+            err = f"stderr {got[2]!r}"
+        if not err and secret in got[2]:
+            err = "stderr holds the value"
+        if err:
+            errs.append(f"{source}: {err}")
+    path = stored(item(1, '/wb:forge TB-1', 'feat/one'), state='your-turn', where='porto')
+    got = board_one(path, facts(running, {"1": dict(NO_SOURCES, pr={"merged": True},
+                                                    jira={"error": secret})}))
+    err = want(got, 'done', 'lisbon') or (got[2] and f"stderr {got[2]!r}")
+    if err:
+        errs.append(f"done beats a failed read: {err}")
+    return '; '.join(errs)
+
+
+def case_workspaces_string():
+    path = setup([item(1, '/wb:forge TB-1', 'feat/one')])
+    before = raw(path)
+    err = shape_refused(run(['board', path], facts("lisbon")))
+    if not err and raw(path) != before:
+        err = "state file changed"
+    return err
+
+
+def case_failed_launch():
+    errs = []
+    for label, workspaces, where in (
+            ("launched workspace missing", [ws('porto', 'feat/one', ['idle'])], None),
+            ("launch chat in error", [ws('lisbon', 'feat/two', ['error', 'running'])],
+             'lisbon'),
+            ("launched workspace failed", [dict(ws('lisbon', 'feat/two', ['running']),
+                                                state='failed')], 'lisbon')):
+        path = stored(item(1, '/wb:forge TB-1', 'feat/one'), launch=LAUNCH, state='running',
+                      where='lisbon')
+        err = want(board_one(path, facts(workspaces)), 'failed', where)
+        if err:
+            errs.append(f"{label}: {err}")
+    return '; '.join(errs)
+
+
+def case_deterministic():
+    its = [item(1, '/wb:forge TB-1', 'feat/one'), item(2, '/wb:forge TB-2', None, 'TB-2'),
+           item(3, '/wb:forge TB-3', 'feat/three')]
+    f = facts([ws('lisbon', 'feat/one', ['running']), ws('porto', 'TB-2/x', ['idle'])],
+              {"1": NO_SOURCES, "3": dict(NO_SOURCES, pr={"merged": True})})
+    outs = []
+    for _ in range(2):
+        path = setup(its)
+        first = run(['board', path], f)
+        once = raw(path)
+        second = run(['board', path], f)
+        outs += [(first.returncode, first.stdout, once), (second.returncode, second.stdout,
+                                                          raw(path))]
+    if outs[0][0] != 0:
+        return f"exit {outs[0][0]}"
+    if any(o != outs[0] for o in outs):
+        return "stdout or state file differs between runs"
+    return ""
+
+
+def case_pipeline():
+    path = setup([item(1, '/wb:forge TB-1', 'feat/one'), item(2)])
+    b = subprocess.run([sys.executable, '-I', SCRIPT, 'board', path],
+                       input=json.dumps(facts([ws('lisbon', 'feat/one', ['running'])])),
+                       capture_output=True, text=True, encoding='utf-8', timeout=TIMEOUT)
+    if b.returncode != 0:
+        return f"board exit {b.returncode}: {b.stderr.strip()}"
+    root = os.path.join(WORK, 'render')
+    r = subprocess.run([sys.executable, '-I', RENDERER, 'digest', '-', '--slug', '2026-12-16',
+                        '--root', root], input=b.stdout, capture_output=True, text=True,
+                       encoding='utf-8', timeout=TIMEOUT)
+    if r.returncode != 0:
+        return f"render exit {r.returncode}: {r.stderr.strip()}"
+    return ""
+
+
 def case_timeouts():
     with open(os.path.abspath(__file__), encoding='utf-8') as f:
         tree = ast.parse(f.read())
@@ -354,6 +543,24 @@ cases = [
      case_board_state_shape),
     ("init: ranks that are not all integers exit 2, nothing written", case_init_rank_types),
     ("init: a list command exits 2, nothing written", case_init_command_list),
+    ("rule 2: an old done stays done when the rank is not in facts.items", case_done_absent),
+    ("board: a PHI workspace name exits 1, names items[0].where not the value, nothing written",
+     case_board_phi_where),
+    ("workspace: a match by launch ID beats a branch match", case_launch_beats_branch),
+    ("workspace: no refs.branch matches one branch under <ticket>/", case_ticket_prefix),
+    ("workspace: two branch matches give no workspace", case_two_branch_matches),
+    ("workspace: an archived workspace does not match by branch", case_archived),
+    ("chats: self_session is never one of the item's chats", case_self_session),
+    ("rule 1: an out-of-scope item keeps its state and where", case_out_of_scope),
+    ("rule 3: each failed source keeps the old state, one stderr line without the value; "
+     "a done source beats a failed one", case_failed_reads),
+    ("board: a workspaces string exits 2 with one line, state file unchanged",
+     case_workspaces_string),
+    ("rule 4: a missing launched workspace, a launch chat in error, a failed launched "
+     "workspace are failed", case_failed_launch),
+    ("board: two runs with the same input give byte-identical stdout and state file",
+     case_deterministic),
+    ("init, board | artifact-render.py digest - renders", case_pipeline),
 ]
 
 bad = 0
