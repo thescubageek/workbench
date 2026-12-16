@@ -825,6 +825,7 @@ PORTABILITY_RULES = [
     ('innerHTML', re.compile(r'innerHTML|outerHTML|insertAdjacentHTML')),
     ('http URL', re.compile(r'https?://')),
     ('protocol-relative URL', re.compile(r"""(?:\b(?:src|href)\s*=\s*|\burl\(\s*)["']?//""")),
+    ('warning var', re.compile(r'var\(\s*--warning(?![\w-])')),
 ]
 
 
@@ -875,8 +876,11 @@ PLANTED = [
     ('protocol-relative URL', 'body { background: url(//cdn.example/a.png); }'),
     ('var fallback', 'a { color: var(--a); }'),
     ('var fallback', 'a { color: var(--a, var(--b)); }'),
+    ('warning var', '.chip.warn { color: var(--warning, #d97706); }'),
+    ('warning var', 'b { border-color: color-mix(in oklab, var( --warning ,#000) 50%, transparent); }'),
 ]
 CLEAN = ('a { color: var(--a, var(--b, #fff)); margin: var(--m, calc(1px + 2px)); }\n'
+         'b { color: var(--warning-foreground, #000); background: var(--warning-bg, #fff); }\n'
          '<img src="a.png"><a href="#x">x</a>\nel.textContent = "// not a URL";')
 
 if os.path.isdir(TEMPLATES) and os.listdir(TEMPLATES):

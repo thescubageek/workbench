@@ -150,9 +150,13 @@ Every template under `plugin/scripts/artifact-templates/` follows these rules:
 - Each `var(--…)` has a fallback value.
 - It loads no external URL. It does not use `esm.sh`.
 - It does not import `conductor`, and it does not use `artifact.data`.
+- It does not use `var(--warning`. Warning text and borders use the template's own
+  `--wb-amber: light-dark(#b45309, #fbbf24)`, declared on `:root`.
 
-Conductor supplies theme variables, for example `--border`, `--success`, `--warning` and
-`--destructive`.
+Conductor supplies theme variables, for example `--border`, `--success` and `--destructive`.
+Conductor's `--warning` is a background color, `#faf7f5` in light mode and `#413030` in dark
+mode. As text or as a border it is almost invisible in both modes. `test-artifact-render` fails
+on any template that reads it.
 
 The chat shows a page as a static 16:9 preview at the width of the reply. The preview does not
 scroll and does not take clicks. A click opens the page full screen, where it scrolls and
