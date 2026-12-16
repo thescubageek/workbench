@@ -4,6 +4,7 @@
 Every render goes to a temp --root, never the repository's own .context/. Dashboard data is
 built here. The other views read their data from fixtures/artifact-render/.
 """
+import ast
 import base64
 import copy
 import html
@@ -26,6 +27,7 @@ FIXTURES = os.path.join(ROOT, 'plugin/scripts/fixtures/artifact-render')
 NEW_VIEWS = ('directions', 'validation', 'findings')
 LIMIT = 8 * 1024 * 1024
 OPEN_TAG = '<script type="application/json" id="wb-data">'
+TIMEOUT = 30
 
 WORK = tempfile.mkdtemp(prefix='test-artifact-render.')
 _n = [0]
@@ -65,7 +67,8 @@ def render(view, data=None, slug='demo', root=None, raw=None, src=None, direct=F
     args = [view, src if src is not None else '-', '--slug', slug, '--root', root]
     cmd = [SCRIPT] + args if direct else [sys.executable, '-I', SCRIPT] + args
     stdin = raw if raw is not None else (json.dumps(data) if data is not None else '')
-    r = subprocess.run(cmd, input=stdin, capture_output=True, text=True, encoding='utf-8')
+    r = subprocess.run(cmd, input=stdin, capture_output=True, text=True, encoding='utf-8',
+                       timeout=TIMEOUT)
     return r, root
 
 
@@ -107,7 +110,8 @@ def case_pipeline():
                 "- [x] **P1-T1** — one (completed 2026-12-15 10:00)\n- [ ] **P1-T2** — two\n")
     with open(os.path.join(plan, 'README.md'), 'w', encoding='utf-8') as f:
         f.write("# P\n\n## Intent\n\n**Goal**: g\n\n- **S1**: one → PASS 2026-12-15\n")
-    pv = subprocess.run([sys.executable, '-I', PLAN_VIEW, plan], capture_output=True, text=True, encoding='utf-8')
+    pv = subprocess.run([sys.executable, '-I', PLAN_VIEW, plan], capture_output=True, text=True, encoding='utf-8',
+                        timeout=TIMEOUT)
     if pv.returncode != 0:
         return f"plan-view exit {pv.returncode}: {pv.stderr.strip()}"
     r, root = render('dashboard', raw=pv.stdout, slug='2026-01-01-pipe')
@@ -540,7 +544,8 @@ def moved_tree(sources):
 def render_moved(sources):
     root = new_root()
     cmd = [sys.executable, '-I', moved_tree(sources), 'digest', '-', '--slug', 'demo', '--root', root]
-    return subprocess.run(cmd, input=json.dumps(digest()), capture_output=True, text=True, encoding='utf-8'), root
+    return subprocess.run(cmd, input=json.dumps(digest()), capture_output=True, text=True, encoding='utf-8',
+                          timeout=TIMEOUT), root
 
 
 def case_digest_patterns_moved():
@@ -595,7 +600,7 @@ def write(path, data):
 
 def render_mockup(src, root, slug='demo'):
     cmd = [sys.executable, '-I', SCRIPT, 'mockup', src, '--slug', slug, '--root', root]
-    return subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8')
+    return subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', timeout=TIMEOUT)
 
 
 def banner(names):
@@ -741,7 +746,18 @@ def case_mockup_exit():
     return ""
 
 
+def case_timeouts():
+    with open(os.path.abspath(__file__), encoding='utf-8') as f:
+        tree = ast.parse(f.read())
+    lines = [n.lineno for n in ast.walk(tree)
+             if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+             and n.func.attr == 'run' and getattr(n.func.value, 'id', None) == 'subprocess'
+             and 'timeout' not in [k.arg for k in n.keywords]]
+    return f"subprocess.run without timeout= at line(s) {lines}" if lines else ""
+
+
 cases = [
+    ("every subprocess.run in this test passes timeout=", case_timeouts),
     ("valid render: name on stdout, only index.html, data round-trips", case_valid),
     ("plan-view.py | artifact-render.py dashboard - renders", case_pipeline),
     ("each invalid shape: exit 1, one schema line with the path, no value, no file", case_invalid_shapes),

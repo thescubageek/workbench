@@ -8,6 +8,7 @@ the hook itself so the comparison is against what the hook prints.
 Fixtures are built in a temp directory, never kept as markdown on disk, where lint would
 scan them.
 """
+import ast
 import glob
 import json
 import os
@@ -21,6 +22,7 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), 
 HOOK = os.path.join(ROOT, 'plugin/hooks/wb-prime.sh')
 SCRIPT = os.path.join(ROOT, 'plugin/scripts/plan-view.py')
 COUNT = os.path.join(ROOT, 'plugin/scripts/count')
+TIMEOUT = 30
 
 hook_src = open(HOOK, encoding='utf-8').read()
 pats = re.findall(r"^(?:done_n|left_n)=\$\(count '([^']*)'", hook_src, re.M)
@@ -37,20 +39,20 @@ FM = "---\nstatus: in-progress\ncurrent_phase: 1\n---\n\n"
 
 def run_view(plan_dir, direct=False):
     cmd = [SCRIPT, plan_dir] if direct else [sys.executable, '-I', SCRIPT, plan_dir]
-    r = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8')
+    r = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', timeout=TIMEOUT)
     data = json.loads(r.stdout) if r.returncode == 0 else None
     return r, data
 
 
 def run_hook(cwd):
-    r = subprocess.run(['bash', HOOK], cwd=cwd, capture_output=True, text=True,
+    r = subprocess.run(['bash', HOOK], cwd=cwd, capture_output=True, text=True, timeout=TIMEOUT,
                        input='{"hook_event_name":"SessionStart","source":"startup"}')
     m = re.search(r'^Position: phase (.*), (\d+) of (\d+) tasks done\.$', r.stdout, re.M)
     return (m.group(1), int(m.group(2)), int(m.group(3))) if m else None
 
 
 def hook_out(cwd):
-    return subprocess.run(['bash', HOOK], cwd=cwd, capture_output=True, text=True,
+    return subprocess.run(['bash', HOOK], cwd=cwd, capture_output=True, text=True, timeout=TIMEOUT,
                           input='{"hook_event_name":"SessionStart","source":"startup"}').stdout
 
 
@@ -348,7 +350,18 @@ def case_hook_parity():
     return ""
 
 
+def case_timeouts():
+    with open(os.path.abspath(__file__), encoding='utf-8') as f:
+        tree = ast.parse(f.read())
+    lines = [n.lineno for n in ast.walk(tree)
+             if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+             and n.func.attr == 'run' and getattr(n.func.value, 'id', None) == 'subprocess'
+             and 'timeout' not in [k.arg for k in n.keywords]]
+    return f"subprocess.run without timeout= at line(s) {lines}" if lines else ""
+
+
 cases = [
+    ("every subprocess.run in this test passes timeout=", case_timeouts),
     ("hook-count parity: Planning Phase, Phase 1, Phase 2", case_basic),
     ("a task before any phase heading goes to Ungrouped, first", case_ungrouped),
     ("## Implementation Phases does not start a phase", case_impl_phases),
@@ -396,7 +409,8 @@ try:
             if data is None:
                 errs.append(f"{tf}: exit {r.returncode}")
                 continue
-            want = [int(subprocess.run([COUNT, p, tf], capture_output=True, text=True).stdout) for p in pats]
+            want = [int(subprocess.run([COUNT, p, tf], capture_output=True, text=True,
+                                   timeout=TIMEOUT).stdout) for p in pats]
             got = [data['counts']['done'], data['counts']['open']]
             if got != want:
                 errs.append(f"{os.path.basename(os.path.dirname(tf))}: {got} != {want}")
