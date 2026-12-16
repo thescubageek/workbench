@@ -22,11 +22,12 @@ list. This test is the presence check.
 
 - A view never replaces or changes the stage's text output. The stage prints its text output as
   it would without the view.
-- A view adds exactly one embed line, after the stage's completion line.
+- A view adds exactly one embed line, after the stage's completion line. A stage that publishes
+  more than once in a session (the digest board) adds one embed line for each publish.
 - A stage never reads `.context/artifacts/` back to decide anything. The markdown documents stay
   the source of truth.
-- An artifact never gates a step, approves a change, or records status. Checkboxes and
-  frontmatter in the plan documents record status.
+- An artifact can show status that the stage read from its sources. The plan documents and the
+  digest's state file record status. An artifact never gates a step or approves a change.
 
 ## The gap line
 
@@ -329,7 +330,8 @@ still pending a person's look at the probe).
 
 ### digest
 
-**Where**: `/wb:daily-digest`, Phase 5 item 5, after the presentation.
+**Where**: `/wb:daily-digest`, Phase 5 item 5, after the presentation. Each later publish of
+the same day's board (the launch, refresh and watch steps) uses the same slug and state file.
 
 **Slug**: the digest's date, `YYYY-MM-DD`.
 
@@ -360,6 +362,48 @@ name the key.
 pulse, the first move, the Today table rows, Needs review, Progress, Blocked and the Day plan
 waves. Each link becomes its text, for example `TB-2421` or `#45`, because a Conductor page
 cannot open links.
+
+The board comes from `digest-state.py board`, which reads the day's state file,
+`.context/daily-digest/<YYYY-MM-DD>.state.json`. The state file holds the board without
+`updated`, `state` and `where`, and one item for each Today row: its command, model, effort,
+refs, launch, state and workspace. `digest-state.py` scans every string it writes there for
+PHI, and every session that publishes the board writes it.
+
+**Build steps**:
+
+1. Run `init` with the init input, `{date, board, items}`, in a quoted here-document. Phase 5
+   item 5 says how to build it. Over an existing state file, an item with the same `command`
+   keeps its launch, state and workspace.
+
+   ```bash
+   cat <<'WB_INIT_JSON' | "<scripts>/digest-state.py" init ".context/daily-digest/<YYYY-MM-DD>.state.json"
+   <the init input>
+   WB_INIT_JSON
+   ```
+
+2. Run `board` with the facts, and pipe its output into the renderer only when it exits 0. Take
+   `now` from `date +"%H:%M %Z"`. Set `workspaces` and `self_session` to `null`. Fill `items`
+   from what the collectors already returned, keyed by rank: `pr` as `{"merged": true}` for a
+   merged PR, `jira` as `{"status": "<status>"}`, and `plan` as `{"open": <n>, "done": <n>}`.
+   A source the item does not have is `null`. A source whose read failed is
+   `{"error": "<tool> failed"}`.
+
+   ```bash
+   board_json=$(cat <<'WB_FACTS_JSON' | "<scripts>/digest-state.py" board ".context/daily-digest/<YYYY-MM-DD>.state.json"
+   <the facts>
+   WB_FACTS_JSON
+   ) && printf '%s\n' "$board_json" | "<scripts>/artifact-render.py" digest - --slug "<YYYY-MM-DD>"
+   ```
+
+3. Call `PublishArtifact` with the printed directory name, and print the embed line.
+
+The `&&` stops the renderer when `board` fails, so the block's exit status is the first failure.
+A non-zero exit from either block stops the build. Exit handling, for both blocks:
+
+- Exit 1 from `digest-state.py` or the renderer is a PHI refusal. Scrub the digest file first,
+  then print `View not published: <the stderr line>`.
+- Any other non-zero exit prints `View not published: <the stderr line>`.
+- On exit 0, print each `digest-state:` stderr line, a failed read, as a gap line.
 
 **The refusal**: for this view only, the renderer tests every string value, every key and the
 slug. It tests them against the patterns in the first `text` block of

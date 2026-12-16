@@ -241,10 +241,19 @@ exhausting the rolling **5-hour usage window** or ignoring your calendar.
 5. **Conductor sessions: the board.** This item applies only in a session whose tool list
    has `mcp__conductor__PublishArtifact`, loaded or deferred. There, after the presentation,
    read [../../docs/reference/artifact-views.md](../../docs/reference/artifact-views.md) NOW
-   and publish the `digest` view. Build its JSON from the same PHI-free content as the digest
-   file. The slug is the date. The scripts directory is `${CLAUDE_PLUGIN_ROOT}/scripts`.
-   Publish the board to Conductor only. If the renderer refuses a PHI pattern, the digest file
-   holds the same identifier: scrub the file first, then print the gap line.
+   and publish the `digest` view through the day's state file, as its `### digest` section
+   shows. Build the board JSON from the same PHI-free content as the digest file, without
+   `updated`, `state` and `where`. Build one item per Today row, with its rank, model, effort,
+   `refs` and `command`. Its `refs` are the row's `ticket`, `pr` URL, `plan` directory,
+   `handoff` absolute path and `branch`, each `null` when the row has none. Its `command` is
+   the Entry point when that starts with `/`. Else, for an item with a handoff, it is
+   `/wb:resume-handoff <absolute path>`. Else, for an item with a plan directory, it is
+   `/wb:forge <plan directory>`. Else it is `null`. Run `digest-state.py init` on
+   `.context/daily-digest/<YYYY-MM-DD>.state.json` with `{date, board, items}`. Then run
+   `digest-state.py board` on that file, render its output and publish. The slug is the date.
+   The scripts directory is `${CLAUDE_PLUGIN_ROOT}/scripts`. Publish the board to Conductor
+   only. If `digest-state.py` or the renderer refuses a PHI pattern, the digest file holds the
+   same identifier: scrub the file first, then print the gap line.
    In any other session, the presentation above is the complete output, word for word. Add no
    note about a board, because headless runs and evals compare this output line by line, and
    a note there is a regression.
