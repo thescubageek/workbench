@@ -733,6 +733,112 @@ def case_plan_exit2():
     return '; '.join(errs)
 
 
+REC = {"workspace_id": "id-lisbon", "chat_id": "c0", "workspace_name": "lisbon",
+       "kind": "new-chat", "time": "09:00 PST"}
+
+
+def record(path, *launches):
+    return run(['record', path], {"launches": list(launches)})
+
+
+def two_items():
+    return setup([item(1, '/wb:forge TB-1', 'feat/one'), item(2, '/wb:forge TB-2', 'feat/two')])
+
+
+def case_record_one():
+    path = two_items()
+    before = read(path)
+    r = record(path, dict(REC, rank=2))
+    if r.returncode != 0:
+        return f"exit {r.returncode}: {r.stderr.strip()}"
+    if r.stdout or r.stderr:
+        return "output is not empty"
+    after = read(path)
+    if after['items'][1]['launch'] != REC:
+        return f"launch {after['items'][1]['launch']}"
+    before['items'][1]['launch'] = REC
+    if after != before:
+        return "something other than the launch changed"
+    return ""
+
+
+def case_record_refused():
+    errs = []
+    bad_kind = dict(REC, rank=1, kind='new-thing')
+    for label, prep, launches in (
+            ("an unknown rank", None, [dict(REC, rank=9)]),
+            ("a bad kind", None, [bad_kind]),
+            ("the same rank twice", None, [dict(REC, rank=1), dict(REC, rank=1)]),
+            ("a good launch then a bad one", None, [dict(REC, rank=1), dict(REC, rank=9)]),
+            ("a second record for the rank", dict(REC, rank=1), [dict(REC, rank=1)])):
+        path = two_items()
+        if prep:
+            r = record(path, prep)
+            if r.returncode != 0:
+                errs.append(f"{label}: first record exit {r.returncode}")
+                continue
+        before = raw(path)
+        err = shape_refused(record(path, *launches))
+        if not err and raw(path) != before:
+            err = "state file changed"
+        if err:
+            errs.append(f"{label}: {err}")
+    return '; '.join(errs)
+
+
+def case_record_shape():
+    errs = []
+    full = dict(REC, rank=1)
+    for label, inp in (
+            ("launches a string", {"launches": "x"}),
+            ("no launches key", {}),
+            ("input a list", []),
+            ("an entry a string", {"launches": ["x"]}),
+            ("a missing key", {"launches": [{k: v for k, v in full.items() if k != 'chat_id'}]}),
+            ("a string rank", {"launches": [dict(full, rank="1")]}),
+            ("a boolean rank", {"launches": [dict(full, rank=True)]}),
+            ("a list workspace_id", {"launches": [dict(full, workspace_id=["w"])]}),
+            ("an integer time", {"launches": [dict(full, time=9)]}),
+            ("stdin not JSON", "not json")):
+        path = two_items()
+        before = raw(path)
+        err = shape_refused(run(['record', path], inp))
+        if not err and raw(path) != before:
+            err = "state file changed"
+        if err:
+            errs.append(f"{label}: {err}")
+    err = shape_refused(record(os.path.join(WORK, 'missing', 'x.json'), dict(REC, rank=1)))
+    if err:
+        errs.append(f"missing state file: {err}")
+    return '; '.join(errs)
+
+
+def case_record_phi():
+    path = two_items()
+    before = raw(path)
+    r = record(path, dict(REC, rank=1, workspace_name=FAKE_ID))
+    if r.returncode != 1:
+        return f"exit {r.returncode}, want 1"
+    if r.stderr.strip() != "digest-state: PHI pattern in launches[0].workspace_name":
+        return f"stderr {r.stderr.strip()!r}"
+    if FAKE_ID in r.stderr or FAKE_ID in r.stdout:
+        return "the value was printed"
+    if raw(path) != before:
+        return "state file changed"
+    r = record(path, dict(REC, rank=FAKE_ID))
+    if r.returncode != 1 or FAKE_ID in r.stderr:
+        return f"PHI in a bad rank: exit {r.returncode}, stderr {r.stderr.strip()!r}"
+    return ""
+
+
+def case_record_then_plan():
+    path = two_items()
+    r = record(path, dict(REC, rank=1))
+    if r.returncode != 0:
+        return f"exit {r.returncode}: {r.stderr.strip()}"
+    return expect_plan(path, '1', launch_input([]), [skip(1, 'already launched in lisbon')])
+
+
 def case_timeouts():
     with open(os.path.abspath(__file__), encoding='utf-8') as f:
         tree = ast.parse(f.read())
@@ -809,6 +915,14 @@ cases = [
     ("plan: the state file's bytes are unchanged", case_plan_writes_nothing),
     ("plan: bad picks, bad input, a missing state file exit 2 with one line",
      case_plan_exit2),
+    ("record: one launch is stored on its item and nothing else changes", case_record_one),
+    ("record: an unknown rank, a bad kind, a repeated rank, a second record exit 2, nothing "
+     "written", case_record_refused),
+    ("record: wrong-shape input, a missing state file exit 2 with one line, nothing written",
+     case_record_shape),
+    ("record: a PHI workspace name exits 1, names the path not the value, nothing written",
+     case_record_phi),
+    ("record, then plan skips that rank as already launched", case_record_then_plan),
 ]
 
 bad = 0

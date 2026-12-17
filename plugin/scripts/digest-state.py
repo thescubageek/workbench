@@ -5,6 +5,7 @@ digest-state.py init  <state-file>   stdin: init input   stdout: nothing
 digest-state.py board <state-file>   stdin: facts        stdout: board JSON
 digest-state.py plan  <state-file> --picks "<ranks>"
                                      stdin: launch input stdout: launches JSON
+digest-state.py record <state-file>  stdin: launch results stdout: nothing
 
 exit 0  done
 exit 1  refused input, a PHI pattern. One stderr line, `PHI pattern in <path>`, never the
@@ -72,6 +73,13 @@ models id, by the tuple of its integers then the id, that equals or starts with 
 the family being the first of fable, opus, sonnet, haiku in the item's model. The effort is
 the item's when that model lists it. Otherwise each is null, as are all but rank, action and
 reason on a skip.
+
+record: stdin is {"launches": [{"rank", "workspace_id", "chat_id", "workspace_name", "kind",
+"time"}]}. Each listed item's launch is set to the entry without rank. Nothing else changes.
+Every launch is checked before anything is written, so one failure writes nothing. The whole
+input is scanned for PHI first. Exit 2 when a rank is not an item, an item already has a
+launch, a rank appears twice, kind is not new-chat or new-workspace, or the input is not the
+shape above (the rank an integer, every other value a string).
 """
 import importlib.util
 import json
@@ -397,14 +405,49 @@ def cmd_plan(path, picks_text):
     print(json.dumps({'launches': launches}, sort_keys=True))
 
 
-COMMANDS = {'init': cmd_init, 'board': cmd_board, 'plan': cmd_plan}
+RECORD_KEYS = ('workspace_id', 'chat_id', 'workspace_name', 'kind', 'time')
+
+
+def cmd_record(path):
+    data = read_stdin()
+    renderer = load_renderer()
+    try:
+        scan(data, renderer.phi_patterns(), '', renderer.matches)
+    except Refused as e:
+        print(f"digest-state: {e}", file=sys.stderr)
+        sys.exit(1)
+    state = read_state(path)
+    if not isinstance(data, dict) or not isinstance(data.get('launches'), list):
+        fail("record input is not the expected shape")
+    by_rank = {it['rank']: it for it in state['items'] if isinstance(it, dict)}
+    seen = set()
+    for entry in data['launches']:
+        if not isinstance(entry, dict) or not is_rank(entry.get('rank')) \
+                or not all(isinstance(entry.get(k), str) for k in RECORD_KEYS):
+            fail("record input is not the expected shape")
+        rank = entry['rank']
+        if rank not in by_rank:
+            fail(f"rank {rank} is not an item")
+        if rank in seen:
+            fail(f"rank {rank} appears twice")
+        if by_rank[rank].get('launch') is not None:
+            fail(f"rank {rank} already has a launch")
+        if entry['kind'] not in ('new-chat', 'new-workspace'):
+            fail(f"rank {rank}: kind is not new-chat or new-workspace")
+        seen.add(rank)
+    for entry in data['launches']:
+        by_rank[entry['rank']]['launch'] = {k: entry[k] for k in RECORD_KEYS}
+    write_state(path, state)
+
+
+COMMANDS = {'init': cmd_init, 'board': cmd_board, 'plan': cmd_plan, 'record': cmd_record}
 
 
 def main(argv):
     if not argv or argv[0] not in COMMANDS \
             or len(argv) != (4 if argv[0] == 'plan' else 2) \
             or (argv[0] == 'plan' and argv[2] != '--picks'):
-        fail('usage: digest-state.py init|board <state-file>, '
+        fail('usage: digest-state.py init|board|record <state-file>, '
              'or plan <state-file> --picks "<ranks>"')
     try:
         COMMANDS[argv[0]](argv[1], *argv[3:])
