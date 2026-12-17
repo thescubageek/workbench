@@ -141,7 +141,7 @@ Background capabilities that Claude automatically invokes:
 - **`tracer-bullet`** - Fires one cheap probe at the riskiest assumption before fanning out into speculative work
 - **`touch-grass`** - Paces long-horizon research/audits across checkpointed segments with self-scheduled resumes
 - **`fetch-issues`** - Triages open GitHub issues into per-issue, session-ready handoffs
-- **`daily-digest`** - Morning "catch me up + plan my day" orchestrator across Jira, wb plans, git, and more
+- **`daily-digest`** - Morning "catch me up + plan my day" orchestrator across Jira, wb plans, git, and more. In Conductor, it also starts the Today items you pick and keeps its board current with `/wb:daily-digest refresh` and a background watch.
 - **`clip`** - Runs an instruction, then copies the result to the clipboard (cross-platform) instead of printing it
 - **`eli5-clip`** - Summarizes recent work as a warm, plain-language message for a non-technical reader and copies it to the clipboard, tailored to a named recipient
 - **`pr-description`** - Drafts a short WBTE PR title and body from the branch, in the repository's PR template, and creates or updates the PR after you confirm
