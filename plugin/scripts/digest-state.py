@@ -3,6 +3,8 @@
 
 digest-state.py init  <state-file>   stdin: init input   stdout: nothing
 digest-state.py board <state-file>   stdin: facts        stdout: board JSON
+digest-state.py plan  <state-file> --picks "<ranks>"
+                                     stdin: launch input stdout: launches JSON
 
 exit 0  done
 exit 1  refused input, a PHI pattern. One stderr line, `PHI pattern in <path>`, never the
@@ -44,16 +46,46 @@ list, else the old where. Each new where is scanned for PHI. A match exits 1 wit
 `PHI pattern in items[<i>].where` and writes nothing. The new state and where are written to
 the state file. stdout is the state file's board with updated = facts.now and state and where
 on each Today row, as sorted JSON.
+
+plan: --picks holds ranks separated by spaces, commas or both. A token that is not a positive
+integer exits 2. stdin is {"models": [{"id", "efforts": [...]}], "self_session", "workspaces":
+[{"id", "name", "branch", "state", "chats": [{"id", "state"}]}] | null | {"error"}}. A
+workspaces value that is not a list matches nothing. plan reads the state file and writes
+nothing. stdout is {"launches": [...]}, as sorted JSON, one entry per distinct pick in rank
+order, each with rank, action, workspace_id, base_branch, name, title, message, model, effort
+and reason. The item's workspaces are those board matches by branch or ticket prefix.
+Per pick, the first rule that holds sets the action:
+  1 skip           the rank is not an item: `not a listed rank`
+  2 skip           command is null: `no launch command`
+  3 skip           launch is set: `already launched in <launch.workspace_name>`, or
+                   `PHI pattern` when that name matches one
+  4 skip           the command, or the name of a workspace it would use or name, matches a
+                   PHI pattern: `PHI pattern`, every other field null
+  5 skip           two or more workspaces: `more than one workspace: <names>`
+  6 skip           a chat in the one workspace, not self_session, is running:
+                   `chat running in <name>`
+  7 skip           an earlier pick targets the one workspace: `same workspace as #<rank>`
+  8 new-chat       one workspace: its workspace_id
+  9 new-workspace  base_branch refs.branch, name refs.ticket or digest-<date>-<rank>
+Title is `Digest <date> #<rank>`, message is the command. The model is the highest-versioned
+models id, by the tuple of its integers then the id, that equals or starts with "<family>-",
+the family being the first of fable, opus, sonnet, haiku in the item's model. The effort is
+the item's when that model lists it. Otherwise each is null, as are all but rank, action and
+reason on a skip.
 """
 import importlib.util
 import json
 import os
+import re
 import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RENDERER = os.path.join(HERE, 'artifact-render.py')
 DONE_STATUSES = ('done', 'closed', 'resolved')
+FAMILIES = ('fable', 'opus', 'sonnet', 'haiku')
+PLAN_KEYS = ('rank', 'action', 'workspace_id', 'base_branch', 'name', 'title', 'message',
+             'model', 'effort', 'reason')
 
 
 class Refused(Exception):
@@ -177,22 +209,26 @@ def is_done(src):
     return False
 
 
+def branch_matches(refs, workspaces):
+    live = [w for w in workspaces if isinstance(w, dict)
+            and w.get('state') not in ('archived', 'failed')]
+    branch, ticket = refs.get('branch'), refs.get('ticket')
+    if branch is not None:
+        return [w for w in live if w.get('branch') == branch]
+    if isinstance(ticket, str) and ticket:
+        return [w for w in live if isinstance(w.get('branch'), str)
+                and w['branch'].startswith(f"{ticket}/")]
+    return []
+
+
 def workspace_of(item, workspaces):
-    live = [w for w in workspaces if isinstance(w, dict)]
     launch = item.get('launch')
     refs = item.get('refs') or {}
     if isinstance(launch, dict):
-        found = [w for w in live if w.get('id') == launch.get('workspace_id')]
+        found = [w for w in workspaces if isinstance(w, dict)
+                 and w.get('id') == launch.get('workspace_id')]
     else:
-        live = [w for w in live if w.get('state') not in ('archived', 'failed')]
-        branch, ticket = refs.get('branch'), refs.get('ticket')
-        if branch is not None:
-            found = [w for w in live if w.get('branch') == branch]
-        elif isinstance(ticket, str) and ticket:
-            found = [w for w in live if isinstance(w.get('branch'), str)
-                     and w['branch'].startswith(f"{ticket}/")]
-        else:
-            found = []
+        found = branch_matches(refs, workspaces)
     return found[0] if len(found) == 1 else None
 
 
@@ -269,14 +305,109 @@ def cmd_board(path):
     print(out)
 
 
-COMMANDS = {'init': cmd_init, 'board': cmd_board}
+def parse_picks(text):
+    tokens = [t for t in re.split(r'[\s,]+', text) if t]
+    if not all(re.fullmatch(r'[0-9]+', t) and int(t) > 0 for t in tokens):
+        fail("--picks holds a token that is not a positive integer")
+    return sorted({int(t) for t in tokens})
+
+
+def pick_model(item, models):
+    text = item.get('model')
+    text = text.lower() if isinstance(text, str) else ''
+    family = next((f for f in FAMILIES if f in text), None)
+    if family is None:
+        return None, None
+    found = [m for m in models if m['id'] == family or m['id'].startswith(f"{family}-")]
+    if not found:
+        return None, None
+    best = max(found, key=lambda m: (tuple(int(n) for n in re.findall(r'[0-9]+', m['id'])),
+                                     m['id']))
+    effort = item.get('effort')
+    return best['id'], effort if effort in best['efforts'] else None
+
+
+def plan_one(rank, item, ctx, targets):
+    skip = dict({k: None for k in PLAN_KEYS}, rank=rank, action='skip')
+
+    def phi(v):
+        try:
+            scan(v if isinstance(v, (list, dict)) else str(v), ctx['pats'], '', ctx['matches'])
+        except Refused:
+            return True
+        return False
+
+    if item is None:
+        return dict(skip, reason='not a listed rank')
+    command = item.get('command')
+    if command is None:
+        return dict(skip, reason='no launch command')
+    launch = item.get('launch')
+    if launch is not None:
+        if phi(launch.get('workspace_name')):
+            return dict(skip, reason='PHI pattern')
+        return dict(skip, reason=f"already launched in {launch.get('workspace_name')}")
+    refs = item.get('refs') or {}
+    found = branch_matches(refs, ctx['workspaces'])
+    ticket = refs.get('ticket')
+    if found:
+        names = [w.get('name') for w in found]
+    else:
+        names = [ticket if ticket else f"digest-{ctx['date']}-{rank}"]
+    if any(phi(v) for v in [command] + names):
+        return dict(skip, reason='PHI pattern')
+    if len(found) > 1:
+        return dict(skip, reason=f"more than one workspace: {', '.join(map(str, names))}")
+    model, effort = pick_model(item, ctx['models'])
+    entry = dict(skip, title=f"Digest {ctx['date']} #{rank}", message=command, model=model,
+                 effort=effort)
+    if not found:
+        return dict(entry, action='new-workspace', base_branch=refs.get('branch'),
+                    name=names[0])
+    ws = found[0]
+    if any(isinstance(c, dict) and c.get('state') == 'running'
+           and c.get('id') != ctx['self_session'] for c in ws.get('chats') or []):
+        return dict(skip, reason=f"chat running in {ws.get('name')}")
+    if ws.get('id') in targets:
+        return dict(skip, reason=f"same workspace as #{targets[ws.get('id')]}")
+    targets[ws.get('id')] = rank
+    return dict(entry, action='new-chat', workspace_id=ws.get('id'))
+
+
+def cmd_plan(path, picks_text):
+    picks = parse_picks(picks_text)
+    state = read_state(path)
+    data = read_stdin()
+    if not isinstance(data, dict) or not isinstance(data.get('models'), list):
+        fail("launch input is not the expected shape")
+    models = data['models']
+    if not all(isinstance(m, dict) and isinstance(m.get('id'), str)
+               and isinstance(m.get('efforts'), list) for m in models):
+        fail("launch input is not the expected shape")
+    workspaces = data.get('workspaces')
+    if not (workspaces is None or isinstance(workspaces, list) or is_error(workspaces)):
+        fail("launch input is not the expected shape")
+    renderer = load_renderer()
+    ctx = {'date': state.get('date'), 'models': models, 'self_session': data.get('self_session'),
+           'workspaces': workspaces if isinstance(workspaces, list) else [],
+           'pats': renderer.phi_patterns(), 'matches': renderer.matches}
+    by_rank = {it['rank']: it for it in state['items']}
+    targets = {}
+    launches = [plan_one(rank, by_rank.get(rank), ctx, targets) for rank in picks]
+    print(json.dumps({'launches': launches}, sort_keys=True))
+
+
+COMMANDS = {'init': cmd_init, 'board': cmd_board, 'plan': cmd_plan}
 
 
 def main(argv):
-    if len(argv) != 2 or argv[0] not in COMMANDS:
-        fail("usage: digest-state.py init|board <state-file>")
+    if not argv or argv[0] not in COMMANDS \
+            or len(argv) != (4 if argv[0] == 'plan' else 2) \
+            or (argv[0] == 'plan' and argv[2] != '--picks'):
+        fail('usage: digest-state.py init|board <state-file>, '
+             'or plan <state-file> --picks "<ranks>"')
     try:
-        COMMANDS[argv[0]](argv[1])
+        COMMANDS[argv[0]](argv[1], *argv[3:])
     except Exception:
         fail("input is not the expected shape")
     return 0
