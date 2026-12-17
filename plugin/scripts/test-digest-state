@@ -1,0 +1,1118 @@
+#!/usr/bin/env python3
+"""Contract test for scripts/digest-state.py, the daily-digest board state script.
+
+State files are built in a temp directory from small helpers, never kept on disk. The only
+PHI-shaped string here is the fictitious BM-CA-12345678.
+"""
+import ast
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
+SCRIPT = os.path.join(ROOT, 'plugin/scripts/digest-state.py')
+RENDERER = os.path.join(ROOT, 'plugin/scripts/artifact-render.py')
+TIMEOUT = 30
+FAKE_ID = 'BM-CA-12345678'
+
+WORK = tempfile.mkdtemp(prefix='test-digest-state.')
+_n = [0]
+
+
+def state_path():
+    _n[0] += 1
+    return os.path.join(WORK, f"s{_n[0]}", '2026-12-16.state.json')
+
+
+def run(args, stdin):
+    if not isinstance(stdin, str):
+        stdin = json.dumps(stdin)
+    return subprocess.run([sys.executable, '-I', SCRIPT] + args, input=stdin,
+                          capture_output=True, text=True, timeout=TIMEOUT)
+
+
+def row(rank):
+    return {"rank": rank, "item": f"Item {rank}", "complexity": "medium", "model": "opus",
+            "effort": "high", "fan_out": "none", "bucket": "ship"}
+
+
+def board(ranks):
+    return {"date": "2026-12-16", "pulse": "Steady.", "first_move": "Start item 1.",
+            "today": [row(r) for r in ranks], "progress": [], "needs_review": [],
+            "blocked": [], "waves": []}
+
+
+def item(rank, command=None, branch=None, ticket=None):
+    return {"rank": rank, "command": command, "model": "opus", "effort": "high",
+            "refs": {"ticket": ticket, "pr": None, "plan": None, "handoff": None,
+                     "branch": branch}}
+
+
+def init_input(ranks, items=None):
+    return {"date": "2026-12-16", "board": board(ranks),
+            "items": items if items is not None else [item(r) for r in ranks]}
+
+
+def read(path):
+    with open(path, encoding='utf-8') as f:
+        return json.load(f)
+
+
+def setup(items):
+    path = state_path()
+    r = run(['init', path], init_input([i['rank'] for i in items], items))
+    if r.returncode != 0:
+        raise RuntimeError(f"init exit {r.returncode}: {r.stderr.strip()}")
+    return path
+
+
+def facts(workspaces=None, sources=None, now="09:42 PST"):
+    return {"now": now, "self_session": None, "workspaces": workspaces,
+            "items": sources or {}}
+
+
+def ws(name, branch, chats):
+    return {"id": f"id-{name}", "name": name, "branch": branch, "state": "ready",
+            "chats": [{"id": f"c{i}", "state": s} for i, s in enumerate(chats)]}
+
+
+def board_state(sources=None, workspaces=None):
+    path = setup([item(1, '/wb:forge TB-1', 'feat/one')])
+    r = run(['board', path], facts(workspaces, sources))
+    if r.returncode != 0:
+        raise RuntimeError(f"board exit {r.returncode}: {r.stderr.strip()}")
+    out = json.loads(r.stdout)
+    row1 = out['today'][0]
+    saved = read(path)['items'][0]
+    if (saved['state'], saved['where']) != (row1['state'], row1['where']):
+        raise RuntimeError(f"state file {saved['state']}/{saved['where']} != board "
+                           f"{row1['state']}/{row1['where']}")
+    return row1['state'], row1['where']
+
+
+def expect_state(want, sources=None, workspaces=None, where=None):
+    got, got_where = board_state(sources, workspaces)
+    if got != want:
+        return f"state {got!r}, want {want!r}"
+    if got_where != where:
+        return f"where {got_where!r}, want {where!r}"
+    return ""
+
+
+def case_init_not_started():
+    path = state_path()
+    r = run(['init', path], init_input([1, 2]))
+    if r.returncode != 0:
+        return f"exit {r.returncode}: {r.stderr.strip()}"
+    data = read(path)
+    for it in data['items']:
+        if (it['launch'], it['state'], it['where']) != (None, 'not-started', None):
+            return f"item {it['rank']}: {it['launch']}/{it['state']}/{it['where']}"
+    if data['board'] != board([1, 2]) or data['date'] != '2026-12-16':
+        return "board or date not stored as given"
+    return ""
+
+
+def case_init_ranks_differ():
+    path = state_path()
+    r = run(['init', path], init_input([1, 2], [item(1), item(3)]))
+    if r.returncode != 2 or not r.stderr.startswith('digest-state: '):
+        return f"exit {r.returncode}, want 2 with a digest-state: line"
+    if os.path.exists(path):
+        return "state file written"
+    return ""
+
+
+def case_init_phi():
+    path = state_path()
+    r = run(['init', path], init_input([1], [item(1, f"/wb:forge {FAKE_ID}")]))
+    if r.returncode != 1:
+        return f"exit {r.returncode}, want 1"
+    if r.stderr.strip() != "digest-state: PHI pattern in items[0].command":
+        return f"stderr {r.stderr.strip()!r}"
+    if FAKE_ID in r.stderr:
+        return "stderr holds the value"
+    if os.path.exists(path):
+        return "state file written"
+    return ""
+
+
+def case_carry_over():
+    path = setup([item(1, '/wb:forge TB-1'), item(2, '/wb:forge TB-2')])
+    data = read(path)
+    launch = {"workspace_id": "w1", "chat_id": "c1", "workspace_name": "lisbon",
+              "kind": "new-workspace", "time": "09:00"}
+    data['items'][0].update(launch=launch, state='running', where='lisbon')
+    data['items'][1].update(launch=dict(launch, workspace_id='w2'), state='running',
+                            where='porto')
+    with open(path, 'w', encoding='utf-8') as f:
+        json.dump(data, f)
+    r = run(['init', path], init_input([1, 2], [item(1, '/wb:forge TB-1'),
+                                                item(2, '/wb:forge TB-9')]))
+    if r.returncode != 0:
+        return f"exit {r.returncode}: {r.stderr.strip()}"
+    a, b = read(path)['items']
+    if (a['launch'], a['state'], a['where']) != (launch, 'running', 'lisbon'):
+        return f"same command did not keep its launch: {a}"
+    if (b['launch'], b['state'], b['where']) != (None, 'not-started', None):
+        return f"new command did not start fresh: {b}"
+    return ""
+
+
+def case_pr_merged():
+    return expect_state('done', {"1": {"pr": {"merged": True}, "jira": None, "plan": None}})
+
+
+def case_jira_closed():
+    return expect_state('done', {"1": {"pr": None, "jira": {"status": "Closed"}, "plan": None}})
+
+
+def case_plan_done():
+    return expect_state('done', {"1": {"pr": None, "jira": None,
+                                       "plan": {"open": 0, "done": 3}}})
+
+
+def case_running():
+    return expect_state('running', workspaces=[ws('lisbon', 'feat/one', ['idle', 'running'])],
+                        where='lisbon')
+
+
+def case_idle():
+    return expect_state('your-turn', workspaces=[ws('lisbon', 'feat/one', ['idle'])],
+                        where='lisbon')
+
+
+def case_waiting():
+    return expect_state('your-turn', workspaces=[ws('lisbon', 'feat/one', ['waiting_for_user'])],
+                        where='lisbon')
+
+
+def case_no_chats():
+    return expect_state('not-started', workspaces=[ws('lisbon', 'feat/one', [])],
+                        where='lisbon')
+
+
+def case_merged_beats_running():
+    return expect_state('done', {"1": {"pr": {"merged": True}, "jira": None, "plan": None}},
+                        [ws('lisbon', 'feat/one', ['running'])], where='lisbon')
+
+
+def case_updated():
+    path = setup([item(1)])
+    r = run(['board', path], facts(now="17:05 CET"))
+    if r.returncode != 0:
+        return f"exit {r.returncode}: {r.stderr.strip()}"
+    out = json.loads(r.stdout)
+    if out.get('updated') != "17:05 CET":
+        return f"updated {out.get('updated')!r}"
+    if r.stdout.strip() != json.dumps(out, sort_keys=True):
+        return "output is not json.dumps(..., sort_keys=True)"
+    want = dict(board([1]), updated="17:05 CET")
+    want['today'][0].update(state='not-started', where=None)
+    if out != want:
+        return "board is not the stored board plus updated, state and where"
+    return ""
+
+
+def case_exit2():
+    errs = []
+    missing = os.path.join(WORK, 'missing', 'x.state.json')
+    r = run(['board', missing], facts())
+    if r.returncode != 2 or not r.stderr.startswith('digest-state: '):
+        errs.append(f"missing state file: exit {r.returncode}")
+    path = setup([item(1)])
+    r = run(['board', path], "not json")
+    if r.returncode != 2 or not r.stderr.startswith('digest-state: '):
+        errs.append(f"board stdin not JSON: exit {r.returncode}")
+    r = run(['init', state_path()], "not json")
+    if r.returncode != 2:
+        errs.append(f"init stdin not JSON: exit {r.returncode}")
+    r = run(['nope', path], facts())
+    if r.returncode != 2:
+        errs.append(f"unknown subcommand: exit {r.returncode}")
+    return '; '.join(errs)
+
+
+def shape_refused(r):
+    if r.returncode != 2:
+        return f"exit {r.returncode}, want 2"
+    lines = r.stderr.splitlines()
+    if len(lines) != 1 or not lines[0].startswith('digest-state: '):
+        return "stderr is not one digest-state: line"
+    if r.stdout:
+        return "stdout is not empty"
+    return ""
+
+
+def raw(path):
+    with open(path, encoding='utf-8') as f:
+        return f.read()
+
+
+def case_board_facts_shape():
+    errs = []
+    path = setup([item(1, '/wb:forge TB-1', 'feat/one')])
+    before = raw(path)
+    lisbon = ws('lisbon', 'feat/one', [])
+    for label, f in (
+            ("a list facts.items value", facts(sources={"1": [1]})),
+            ("a string facts.items value", facts(sources={"1": "s"})),
+            ("an integer chats", facts(workspaces=[dict(lisbon, chats=1)]))):
+        err = shape_refused(run(['board', path], f))
+        if not err and raw(path) != before:
+            err = "state file changed"
+        if err:
+            errs.append(f"{label}: {err}")
+    return '; '.join(errs)
+
+
+def case_board_state_shape():
+    errs = []
+
+    def string_item(data):
+        data['items'][0] = 's'
+
+    def string_refs(data):
+        data['items'][0]['refs'] = 's'
+
+    def string_row(data):
+        data['board']['today'][0] = 's'
+
+    for label, change in (("a string items entry", string_item),
+                          ("a string refs", string_refs),
+                          ("a string Today row", string_row)):
+        path = setup([item(1, '/wb:forge TB-1', 'feat/one')])
+        data = read(path)
+        change(data)
+        with open(path, 'w', encoding='utf-8') as f:
+            json.dump(data, f)
+        before = raw(path)
+        err = shape_refused(run(['board', path], facts(workspaces=[])))
+        if not err and raw(path) != before:
+            err = "state file changed"
+        if err:
+            errs.append(f"{label}: {err}")
+    return '; '.join(errs)
+
+
+def case_init_rank_types():
+    errs = []
+    for label, ranks in (("mixed int and str ranks", [1, "2"]),
+                         ("list ranks", [[1]]),
+                         ("a boolean rank", [True])):
+        path = state_path()
+        err = shape_refused(run(['init', path], init_input(ranks)))
+        if not err and os.path.exists(path):
+            err = "state file written"
+        if err:
+            errs.append(f"{label}: {err}")
+    return '; '.join(errs)
+
+
+def case_init_command_list():
+    path = state_path()
+    err = shape_refused(run(['init', path], init_input([1], [item(1, ['/wb:forge TB-1'])])))
+    if not err and os.path.exists(path):
+        err = "state file written"
+    return err
+
+
+LAUNCH = {"workspace_id": "id-lisbon", "chat_id": "c0", "workspace_name": "lisbon",
+          "kind": "new-workspace", "time": "09:00"}
+NO_SOURCES = {"pr": None, "jira": None, "plan": None}
+
+
+def stored(it, **old):
+    path = setup([it])
+    data = read(path)
+    data['items'][0].update(old)
+    with open(path, 'w', encoding='utf-8') as f:
+        json.dump(data, f)
+    return path
+
+
+def board_one(path, f):
+    r = run(['board', path], f)
+    if r.returncode != 0:
+        raise RuntimeError(f"board exit {r.returncode}: {r.stderr.strip()}")
+    row1 = json.loads(r.stdout)['today'][0]
+    saved = read(path)['items'][0]
+    if (saved['state'], saved['where']) != (row1['state'], row1['where']):
+        raise RuntimeError(f"state file {saved['state']}/{saved['where']} != board "
+                           f"{row1['state']}/{row1['where']}")
+    return row1['state'], row1['where'], r.stderr
+
+
+def want(got, state, where):
+    if got[:2] != (state, where):
+        return f"got {got[0]!r}/{got[1]!r}, want {state!r}/{where!r}"
+    return ""
+
+
+def case_done_absent():
+    path = stored(item(1, '/wb:forge TB-1', 'feat/one'), state='done', where='lisbon')
+    return want(board_one(path, facts([ws('lisbon', 'feat/one', ['running'])])),
+                'done', 'lisbon')
+
+
+def case_board_phi_where():
+    path = setup([item(1, '/wb:forge TB-1', 'feat/one')])
+    before = raw(path)
+    r = run(['board', path], facts([ws(FAKE_ID, 'feat/one', ['idle'])]))
+    if r.returncode != 1:
+        return f"exit {r.returncode}, want 1"
+    if r.stderr.strip() != "digest-state: PHI pattern in items[0].where":
+        return f"stderr {r.stderr.strip()!r}"
+    if FAKE_ID in r.stderr or FAKE_ID in r.stdout:
+        return "the value was printed"
+    if raw(path) != before:
+        return "state file changed"
+    return ""
+
+
+def case_launch_beats_branch():
+    path = stored(item(1, '/wb:forge TB-1', 'feat/one'),
+                  launch=dict(LAUNCH, workspace_id='id-porto', workspace_name='porto'))
+    return want(board_one(path, facts([ws('lisbon', 'feat/one', ['idle']),
+                                       ws('porto', 'feat/two', ['running'])])),
+                'running', 'porto')
+
+
+def case_ticket_prefix():
+    path = setup([item(1, '/wb:forge TB-2421', None, 'TB-2421')])
+    return want(board_one(path, facts([ws('lisbon', 'TB-24210/other', ['running']),
+                                       ws('porto', 'TB-2421/combobox', ['idle'])])),
+                'your-turn', 'porto')
+
+
+def case_two_branch_matches():
+    path = setup([item(1, '/wb:forge TB-1', 'feat/one')])
+    return want(board_one(path, facts([ws('lisbon', 'feat/one', ['running']),
+                                       ws('porto', 'feat/one', ['idle'])])),
+                'not-started', None)
+
+
+def case_archived():
+    path = setup([item(1, '/wb:forge TB-1', 'feat/one')])
+    return want(board_one(path, facts([dict(ws('lisbon', 'feat/one', ['running']),
+                                            state='archived')])),
+                'not-started', None)
+
+
+def case_self_session():
+    path = setup([item(1, '/wb:forge TB-1', 'feat/one')])
+    f = facts([ws('lisbon', 'feat/one', ['running'])])
+    f['self_session'] = 'c0'
+    return want(board_one(path, f), 'not-started', 'lisbon')
+
+
+def case_out_of_scope():
+    errs = []
+    for label, w in (("workspaces null", None), ("workspaces error", {"error": "x"})):
+        path = stored(item(1, '/wb:forge TB-1', 'feat/one'), state='your-turn', where='lisbon')
+        got = board_one(path, facts(w))
+        err = want(got, 'your-turn', 'lisbon') or (got[2] and f"stderr {got[2]!r}")
+        if err:
+            errs.append(f"{label}: {err}")
+    return '; '.join(errs)
+
+
+def case_failed_reads():
+    errs = []
+    secret = 'SECRET-VALUE-7731'
+    running = [ws('lisbon', 'feat/one', ['running'])]
+    for source in ('pr', 'jira', 'plan', 'workspaces'):
+        path = stored(item(1, '/wb:forge TB-1', 'feat/one'), state='your-turn', where='porto')
+        if source == 'workspaces':
+            f = facts({"error": secret}, {"1": NO_SOURCES})
+        else:
+            f = facts(running, {"1": dict(NO_SOURCES, **{source: {"error": secret}})})
+        got = board_one(path, f)
+        err = want(got, 'your-turn', 'porto')
+        if not err and got[2] != f"digest-state: item 1: {source} read failed\n":
+            err = f"stderr {got[2]!r}"
+        if not err and secret in got[2]:
+            err = "stderr holds the value"
+        if err:
+            errs.append(f"{source}: {err}")
+    path = stored(item(1, '/wb:forge TB-1', 'feat/one'), state='your-turn', where='porto')
+    got = board_one(path, facts(running, {"1": dict(NO_SOURCES, pr={"merged": True},
+                                                    jira={"error": secret})}))
+    err = want(got, 'done', 'lisbon') or (got[2] and f"stderr {got[2]!r}")
+    if err:
+        errs.append(f"done beats a failed read: {err}")
+    return '; '.join(errs)
+
+
+def case_workspaces_string():
+    path = setup([item(1, '/wb:forge TB-1', 'feat/one')])
+    before = raw(path)
+    err = shape_refused(run(['board', path], facts("lisbon")))
+    if not err and raw(path) != before:
+        err = "state file changed"
+    return err
+
+
+def case_failed_launch():
+    errs = []
+    for label, workspaces, where in (
+            ("launched workspace missing", [ws('porto', 'feat/one', ['idle'])], None),
+            ("launch chat in error", [ws('lisbon', 'feat/two', ['error', 'running'])],
+             'lisbon'),
+            ("launched workspace failed", [dict(ws('lisbon', 'feat/two', ['running']),
+                                                state='failed')], 'lisbon')):
+        path = stored(item(1, '/wb:forge TB-1', 'feat/one'), launch=LAUNCH, state='running',
+                      where='lisbon')
+        err = want(board_one(path, facts(workspaces)), 'failed', where)
+        if err:
+            errs.append(f"{label}: {err}")
+    return '; '.join(errs)
+
+
+def case_deterministic():
+    its = [item(1, '/wb:forge TB-1', 'feat/one'), item(2, '/wb:forge TB-2', None, 'TB-2'),
+           item(3, '/wb:forge TB-3', 'feat/three')]
+    f = facts([ws('lisbon', 'feat/one', ['running']), ws('porto', 'TB-2/x', ['idle'])],
+              {"1": NO_SOURCES, "3": dict(NO_SOURCES, pr={"merged": True})})
+    outs = []
+    for _ in range(2):
+        path = setup(its)
+        first = run(['board', path], f)
+        once = raw(path)
+        second = run(['board', path], f)
+        outs += [(first.returncode, first.stdout, once), (second.returncode, second.stdout,
+                                                          raw(path))]
+    if outs[0][0] != 0:
+        return f"exit {outs[0][0]}"
+    if any(o != outs[0] for o in outs):
+        return "stdout or state file differs between runs"
+    return ""
+
+
+def case_pipeline():
+    path = setup([item(1, '/wb:forge TB-1', 'feat/one'), item(2)])
+    b = subprocess.run([sys.executable, '-I', SCRIPT, 'board', path],
+                       input=json.dumps(facts([ws('lisbon', 'feat/one', ['running'])])),
+                       capture_output=True, text=True, encoding='utf-8', timeout=TIMEOUT)
+    if b.returncode != 0:
+        return f"board exit {b.returncode}: {b.stderr.strip()}"
+    root = os.path.join(WORK, 'render')
+    r = subprocess.run([sys.executable, '-I', RENDERER, 'digest', '-', '--slug', '2026-12-16',
+                        '--root', root], input=b.stdout, capture_output=True, text=True,
+                       encoding='utf-8', timeout=TIMEOUT)
+    if r.returncode != 0:
+        return f"render exit {r.returncode}: {r.stderr.strip()}"
+    return ""
+
+
+MODELS = [{"id": "fable-5-1", "efforts": ["low", "medium", "high"]},
+          {"id": "fable-5-2", "efforts": ["low", "medium", "high"]},
+          {"id": "haiku-5-5-1m", "efforts": ["low"]},
+          {"id": "opus-5-5-1m", "efforts": ["low", "medium", "high", "xhigh", "max"]},
+          {"id": "sonnet-5-5-1m", "efforts": ["low", "medium", "high"]}]
+PLAN_KEYS = ('rank', 'action', 'workspace_id', 'base_branch', 'name', 'title', 'message',
+             'model', 'effort', 'reason')
+
+
+def launch_input(workspaces=None, self_session=None, models=None):
+    return {"models": MODELS if models is None else models, "self_session": self_session,
+            "workspaces": workspaces}
+
+
+def plan(path, picks, inp):
+    r = run(['plan', path, '--picks', picks], inp)
+    if r.returncode != 0:
+        raise RuntimeError(f"plan exit {r.returncode}: {r.stderr.strip()}")
+    return json.loads(r.stdout)['launches']
+
+
+def skip(rank, reason):
+    return dict({k: None for k in PLAN_KEYS}, rank=rank, action='skip', reason=reason)
+
+
+def new_chat(rank, workspace_id, command, model='opus-5-5-1m', effort='high'):
+    return dict({k: None for k in PLAN_KEYS}, rank=rank, action='new-chat',
+                workspace_id=workspace_id, title=f"Digest 2026-12-16 #{rank}", message=command,
+                model=model, effort=effort)
+
+
+def new_workspace(rank, base_branch, name, command, model='opus-5-5-1m', effort='high'):
+    return dict({k: None for k in PLAN_KEYS}, rank=rank, action='new-workspace',
+                base_branch=base_branch, name=name, title=f"Digest 2026-12-16 #{rank}",
+                message=command, model=model, effort=effort)
+
+
+def expect_plan(path, picks, inp, want_launches):
+    got = plan(path, picks, inp)
+    if got != want_launches:
+        return f"got {got}, want {want_launches}"
+    return ""
+
+
+def case_plan_rule1():
+    path = setup([item(1, '/wb:forge TB-1', 'feat/one')])
+    return expect_plan(path, '2', launch_input([]), [skip(2, 'not a listed rank')])
+
+
+def case_plan_rule2():
+    path = setup([item(1)])
+    return expect_plan(path, '1', launch_input([]), [skip(1, 'no launch command')])
+
+
+def case_plan_rule3():
+    path = stored(item(1, '/wb:forge TB-1', 'feat/one'), launch=LAUNCH)
+    return expect_plan(path, '1', launch_input([]), [skip(1, 'already launched in lisbon')])
+
+
+def case_plan_rule4():
+    errs = []
+    path = stored(item(1, '/wb:forge TB-1', 'feat/one'), command=f"/wb:forge {FAKE_ID}")
+    for label, p, workspaces in (
+            ("PHI command", path, [ws('lisbon', 'feat/one', [])]),
+            ("PHI name of the workspace it would use",
+             setup([item(1, '/wb:forge TB-1', 'feat/one')]), [ws(FAKE_ID, 'feat/one', [])]),
+            ("PHI name that is not a string",
+             setup([item(1, '/wb:forge TB-1', 'feat/one')]), [ws([FAKE_ID], 'feat/one', [])]),
+            ("PHI name in a list, tab separators",
+             setup([item(1, '/wb:forge TB-1', 'feat/one')]),
+             [ws([FAKE_ID.replace('-', '\t')], 'feat/one', [])]),
+            ("PHI name in a stored launch",
+             stored(item(1, '/wb:forge TB-1', 'feat/one'),
+                    launch=dict(LAUNCH, workspace_name=FAKE_ID)), [])):
+        r = run(['plan', p, '--picks', '1'], launch_input(workspaces))
+        if r.returncode != 0:
+            errs.append(f"{label}: exit {r.returncode}")
+            continue
+        if FAKE_ID in r.stdout or FAKE_ID in r.stderr:
+            errs.append(f"{label}: the value was printed")
+        got = json.loads(r.stdout)['launches']
+        if got != [skip(1, 'PHI pattern')]:
+            errs.append(f"{label}: got {got}")
+    path = stored(item(1, '/wb:forge TB-1', 'feat/one'), command=f"/wb:forge {FAKE_ID}")
+    data = read(path)
+    data['items'].append(item(2, '/wb:forge TB-2', 'feat/two'))
+    with open(path, 'w', encoding='utf-8') as f:
+        json.dump(data, f)
+    err = expect_plan(path, '1,2', launch_input([]),
+                      [skip(1, 'PHI pattern'),
+                       new_workspace(2, 'feat/two', 'digest-2026-12-16-2', '/wb:forge TB-2')])
+    if err:
+        errs.append(f"other picks still plan: {err}")
+    return '; '.join(errs)
+
+
+def case_plan_rule5():
+    errs = []
+    path = setup([item(1, '/wb:forge TB-1', 'feat/one')])
+    err = expect_plan(path, '1', launch_input([ws('lisbon', 'feat/one', []),
+                                               ws('porto', 'feat/one', [])]),
+                      [skip(1, 'more than one workspace: lisbon, porto')])
+    if err:
+        errs.append(f"branch: {err}")
+    path = setup([item(1, '/wb:forge TB-7', None, 'TB-7')])
+    err = expect_plan(path, '1', launch_input([ws('lisbon', 'TB-7/a', []),
+                                               ws('porto', 'TB-7/b', [])]),
+                      [skip(1, 'more than one workspace: lisbon, porto')])
+    if err:
+        errs.append(f"ticket prefix: {err}")
+    return '; '.join(errs)
+
+
+def case_plan_rule6():
+    path = setup([item(1, '/wb:forge TB-1', 'feat/one')])
+    return expect_plan(path, '1', launch_input([ws('lisbon', 'feat/one', ['idle', 'running'])]),
+                       [skip(1, 'chat running in lisbon')])
+
+
+def case_plan_self_session():
+    path = setup([item(1, '/wb:forge TB-1', 'feat/one')])
+    return expect_plan(path, '1', launch_input([ws('lisbon', 'feat/one', ['running'])], 'c0'),
+                       [new_chat(1, 'id-lisbon', '/wb:forge TB-1')])
+
+
+def case_plan_rule7():
+    path = setup([item(1, '/wb:forge TB-1', 'feat/one'), item(2, '/wb:forge TB-2', 'feat/one')])
+    return expect_plan(path, '1 2', launch_input([ws('lisbon', 'feat/one', ['idle'])]),
+                       [new_chat(1, 'id-lisbon', '/wb:forge TB-1'),
+                        skip(2, 'same workspace as #1')])
+
+
+def case_plan_rule8():
+    path = setup([item(1, '/wb:forge TB-1', 'feat/one')])
+    return expect_plan(path, '1', launch_input([ws('porto', 'feat/two', []),
+                                               ws('lisbon', 'feat/one', ['idle'])]),
+                       [new_chat(1, 'id-lisbon', '/wb:forge TB-1')])
+
+
+def case_plan_rule9():
+    errs = []
+    path = setup([item(1, '/wb:forge TB-1', 'feat/one', 'TB-1')])
+    for label, w in (("no match", [ws('porto', 'feat/two', [])]), ("workspaces null", None),
+                     ("workspaces error", {"error": "x"})):
+        err = expect_plan(path, '1', launch_input(w),
+                          [new_workspace(1, 'feat/one', 'TB-1', '/wb:forge TB-1')])
+        if err:
+            errs.append(f"{label}: {err}")
+    return '; '.join(errs)
+
+
+def case_plan_a1_fallback():
+    path = setup([item(1, '/wb:forge TB-1')])
+    return expect_plan(path, '1', launch_input([ws('lisbon', 'feat/one', [])]),
+                       [new_workspace(1, None, 'digest-2026-12-16-1', '/wb:forge TB-1')])
+
+
+def case_plan_archived():
+    path = setup([item(1, '/wb:forge TB-1', 'feat/one')])
+    return expect_plan(path, '1', launch_input([dict(ws('lisbon', 'feat/one', ['running']),
+                                                     state='archived')]),
+                       [new_workspace(1, 'feat/one', 'digest-2026-12-16-1', '/wb:forge TB-1')])
+
+
+def case_plan_models():
+    errs = []
+    for label, model, effort, want_model, want_effort in (
+            ("opus", 'opus', 'high', 'opus-5-5-1m', 'high'),
+            ("fable", 'fable', 'high', 'fable-5-2', 'high'),
+            ("Sonnet 5.5", 'Sonnet 5.5', 'medium', 'sonnet-5-5-1m', 'medium'),
+            ("unknown family", 'gpt-9', 'high', None, None),
+            ("an effort the model does not list", 'haiku', 'max', 'haiku-5-5-1m', None)):
+        path = setup([dict(item(1, '/wb:forge TB-1', 'feat/one'), model=model, effort=effort)])
+        err = expect_plan(path, '1', launch_input([]),
+                          [new_workspace(1, 'feat/one', 'digest-2026-12-16-1', '/wb:forge TB-1',
+                                         want_model,
+                                         want_effort)])
+        if err:
+            errs.append(f"{label}: {err}")
+    return '; '.join(errs)
+
+
+def case_plan_picks():
+    path = setup([item(1, '/wb:forge TB-1', 'feat/one'), item(2, '/wb:forge TB-2', 'feat/two'),
+                  item(3, '/wb:forge TB-3', 'feat/three')])
+    outs = [run(['plan', path, '--picks', p], launch_input([]))
+            for p in ('1,3', '1 3', '3, 1,3')]
+    if outs[0].returncode != 0:
+        return f"exit {outs[0].returncode}: {outs[0].stderr.strip()}"
+    if [e['rank'] for e in json.loads(outs[0].stdout)['launches']] != [1, 3]:
+        return f"ranks {outs[0].stdout.strip()}"
+    if any((o.returncode, o.stdout) != (0, outs[0].stdout) for o in outs):
+        return "\"1,3\", \"1 3\" and \"3, 1,3\" differ"
+    return ""
+
+
+def case_plan_writes_nothing():
+    path = setup([item(1, '/wb:forge TB-1', 'feat/one'), item(2)])
+    before = raw(path)
+    plan(path, '1 2 5', launch_input([ws('lisbon', 'feat/one', [])]))
+    return "state file changed" if raw(path) != before else ""
+
+
+def case_plan_exit2():
+    errs = []
+    path = setup([item(1, '/wb:forge TB-1', 'feat/one')])
+    for label, args, inp in (
+            ("picks 1,x", ['--picks', '1,x'], launch_input([])),
+            ("picks 0", ['--picks', '0'], launch_input([])),
+            ("picks -1", ['--picks', '-1'], launch_input([])),
+            ("picks 1.5", ['--picks', '1.5'], launch_input([])),
+            ("no --picks", [], launch_input([])),
+            ("stdin not JSON", ['--picks', '1'], "not json"),
+            ("models a string", ['--picks', '1'], launch_input([], models="opus")),
+            ("workspaces a string", ['--picks', '1'], launch_input("lisbon"))):
+        err = shape_refused(run(['plan', path] + args, inp))
+        if err:
+            errs.append(f"{label}: {err}")
+    err = shape_refused(run(['plan', os.path.join(WORK, 'missing', 'x.json'), '--picks', '1'],
+                            launch_input([])))
+    if err:
+        errs.append(f"missing state file: {err}")
+    return '; '.join(errs)
+
+
+REC = {"workspace_id": "id-lisbon", "chat_id": "c0", "workspace_name": "lisbon",
+       "kind": "new-chat", "time": "09:00 PST"}
+
+
+def record(path, *launches):
+    return run(['record', path], {"launches": list(launches)})
+
+
+def two_items():
+    return setup([item(1, '/wb:forge TB-1', 'feat/one'), item(2, '/wb:forge TB-2', 'feat/two')])
+
+
+def case_record_one():
+    path = two_items()
+    before = read(path)
+    r = record(path, dict(REC, rank=2))
+    if r.returncode != 0:
+        return f"exit {r.returncode}: {r.stderr.strip()}"
+    if r.stdout or r.stderr:
+        return "output is not empty"
+    after = read(path)
+    if after['items'][1]['launch'] != REC:
+        return f"launch {after['items'][1]['launch']}"
+    before['items'][1]['launch'] = REC
+    if after != before:
+        return "something other than the launch changed"
+    return ""
+
+
+def case_record_refused():
+    errs = []
+    bad_kind = dict(REC, rank=1, kind='new-thing')
+    for label, prep, launches in (
+            ("an unknown rank", None, [dict(REC, rank=9)]),
+            ("a bad kind", None, [bad_kind]),
+            ("the same rank twice", None, [dict(REC, rank=1), dict(REC, rank=1)]),
+            ("a good launch then a bad one", None, [dict(REC, rank=1), dict(REC, rank=9)]),
+            ("a second record for the rank", dict(REC, rank=1), [dict(REC, rank=1)])):
+        path = two_items()
+        if prep:
+            r = record(path, prep)
+            if r.returncode != 0:
+                errs.append(f"{label}: first record exit {r.returncode}")
+                continue
+        before = raw(path)
+        err = shape_refused(record(path, *launches))
+        if not err and raw(path) != before:
+            err = "state file changed"
+        if err:
+            errs.append(f"{label}: {err}")
+    return '; '.join(errs)
+
+
+def case_record_shape():
+    errs = []
+    full = dict(REC, rank=1)
+    for label, inp in (
+            ("launches a string", {"launches": "x"}),
+            ("no launches key", {}),
+            ("input a list", []),
+            ("an entry a string", {"launches": ["x"]}),
+            ("a missing key", {"launches": [{k: v for k, v in full.items() if k != 'chat_id'}]}),
+            ("a string rank", {"launches": [dict(full, rank="1")]}),
+            ("a boolean rank", {"launches": [dict(full, rank=True)]}),
+            ("a list workspace_id", {"launches": [dict(full, workspace_id=["w"])]}),
+            ("an integer time", {"launches": [dict(full, time=9)]}),
+            ("stdin not JSON", "not json")):
+        path = two_items()
+        before = raw(path)
+        err = shape_refused(run(['record', path], inp))
+        if not err and raw(path) != before:
+            err = "state file changed"
+        if err:
+            errs.append(f"{label}: {err}")
+    err = shape_refused(record(os.path.join(WORK, 'missing', 'x.json'), dict(REC, rank=1)))
+    if err:
+        errs.append(f"missing state file: {err}")
+    return '; '.join(errs)
+
+
+def case_record_phi():
+    path = two_items()
+    before = raw(path)
+    r = record(path, dict(REC, rank=1, workspace_name=FAKE_ID))
+    if r.returncode != 1:
+        return f"exit {r.returncode}, want 1"
+    if r.stderr.strip() != "digest-state: PHI pattern in launches[0].workspace_name":
+        return f"stderr {r.stderr.strip()!r}"
+    if FAKE_ID in r.stderr or FAKE_ID in r.stdout:
+        return "the value was printed"
+    if raw(path) != before:
+        return "state file changed"
+    r = record(path, dict(REC, rank=FAKE_ID))
+    if r.returncode != 1 or FAKE_ID in r.stderr:
+        return f"PHI in a bad rank: exit {r.returncode}, stderr {r.stderr.strip()!r}"
+    return ""
+
+
+def case_record_then_plan():
+    path = two_items()
+    r = record(path, dict(REC, rank=1))
+    if r.returncode != 0:
+        return f"exit {r.returncode}: {r.stderr.strip()}"
+    return expect_plan(path, '1', launch_input([]), [skip(1, 'already launched in lisbon')])
+
+
+def launched(rank, state, branch=None, **extra):
+    return dict(item(rank, f"/wb:forge TB-{rank}", branch or f"feat/{rank}"), launch=LAUNCH,
+                state=state, where='lisbon', **extra)
+
+
+def with_items(items, **top):
+    path = setup([item(i['rank'], i['command'], i['refs']['branch']) for i in items])
+    data = read(path)
+    data['items'] = items
+    data.update(top)
+    with open(path, 'w', encoding='utf-8') as f:
+        json.dump(data, f)
+    return path
+
+
+def changes(path, f):
+    r = run(['changes', path], f)
+    if r.returncode != 0:
+        raise RuntimeError(f"changes exit {r.returncode}: {r.stderr.strip()}")
+    if r.stdout.strip() != json.dumps(json.loads(r.stdout), sort_keys=True):
+        raise RuntimeError("output is not sorted JSON")
+    return json.loads(r.stdout)['changed'], r.stderr
+
+
+def case_changes_idle():
+    path = with_items([launched(1, 'running', 'feat/one')])
+    before = raw(path)
+    got, _ = changes(path, facts([ws('lisbon', 'feat/one', ['idle'])]))
+    if got != [1]:
+        return f"changed {got}, want [1]"
+    return "state file changed" if raw(path) != before else ""
+
+
+def case_changes_none():
+    second = dict(launched(2, 'your-turn', 'feat/two'),
+                  launch=dict(LAUNCH, workspace_id='id-porto'))
+    path = with_items([launched(1, 'running', 'feat/one'), second])
+    got, err = changes(path, facts([ws('lisbon', 'feat/one', ['running']),
+                                    ws('porto', 'feat/two', ['idle'])]))
+    return f"changed {got}, stderr {err!r}" if got != [] or err else ""
+
+
+def case_changes_skips_done():
+    path = with_items([launched(1, 'done', 'feat/one')])
+    got, _ = changes(path, facts([ws('lisbon', 'feat/one', ['running'])]))
+    return f"changed {got}, want []" if got else ""
+
+
+def case_changes_not_launched():
+    path = with_items([item(1, '/wb:forge TB-1', 'feat/one')])
+    got, _ = changes(path, facts([ws('lisbon', 'feat/one', ['running'])]))
+    return f"changed {got}, want []" if got else ""
+
+
+def case_changes_sorted():
+    its = [launched(3, 'running', 'feat/three'), launched(1, 'running', 'feat/one')]
+    for it in its:
+        it['launch'] = dict(LAUNCH, workspace_id=f"id-w{it['rank']}")
+    path = with_items(its)
+    got, _ = changes(path, facts([ws('w1', 'x', ['idle']), ws('w3', 'y', ['idle'])]))
+    return f"changed {got}, want [1, 3]" if got != [1, 3] else ""
+
+
+def case_changes_workspaces():
+    errs = []
+    path = with_items([launched(1, 'running', 'feat/one')])
+    before = raw(path)
+    r = run(['changes', path], facts({"error": "SECRET-VALUE-7731"}))
+    if r.returncode != 0 or json.loads(r.stdout) != {"changed": []}:
+        errs.append(f"error: exit {r.returncode}, stdout {r.stdout!r}")
+    if r.stderr != "digest-state: workspaces read failed\n":
+        errs.append(f"error: stderr {r.stderr!r}")
+    r = run(['changes', path], facts(None))
+    if r.returncode != 0 or json.loads(r.stdout) != {"changed": []} or r.stderr:
+        errs.append(f"null: exit {r.returncode}, stdout {r.stdout!r}, stderr {r.stderr!r}")
+    r = run(['changes', path], facts("lisbon"))
+    err = shape_refused(r)
+    if err:
+        errs.append(f"string: {err}")
+    if raw(path) != before:
+        errs.append("state file changed")
+    return '; '.join(errs)
+
+
+def watching(items, date='2026-12-16', today='2026-12-16'):
+    path = with_items(items, date=date)
+    before = raw(path)
+    r = run(['watch', path, '--today', today], "")
+    if r.returncode != 0:
+        raise RuntimeError(f"watch exit {r.returncode}: {r.stderr.strip()}")
+    if raw(path) != before:
+        raise RuntimeError("state file changed")
+    if r.stdout.strip() != json.dumps(json.loads(r.stdout), sort_keys=True):
+        raise RuntimeError("output is not sorted JSON")
+    return json.loads(r.stdout)
+
+
+def expect_watch(wait, reason, *args, **kw):
+    got = watching(*args, **kw)
+    if got != {"wait": wait, "reason": reason}:
+        return f"got {got}"
+    return ""
+
+
+def case_watch_rules():
+    errs = []
+    plain = item(1, '/wb:forge TB-1', 'feat/one')
+    for label, wait, reason, its in (
+            ("rule 2", None, "nothing launched", [plain]),
+            ("rule 3", None, "all launched items finished",
+             [launched(1, 'done', 'feat/one'), launched(2, 'failed', 'feat/two')]),
+            ("rule 4", 240, "a launched chat is running",
+             [launched(1, 'done', 'feat/one'), launched(2, 'running', 'feat/two')]),
+            ("rule 5", 1200, "no launched chat is running",
+             [launched(1, 'your-turn', 'feat/one'), launched(2, 'done', 'feat/two')])):
+        err = expect_watch(wait, reason, its)
+        if err:
+            errs.append(f"{label}: {err}")
+    err = expect_watch(None, "date passed", [plain], today='2026-12-17')
+    if err:
+        errs.append(f"rule 1: {err}")
+    err = expect_watch(1200, "no launched chat is running", [launched(1, 'idle', 'feat/one')],
+                       date='2026-12-17', today='2026-12-16')
+    if err:
+        errs.append(f"an earlier --today: {err}")
+    return '; '.join(errs)
+
+
+def case_watch_order():
+    err = expect_watch(None, "date passed", [launched(1, 'running', 'feat/one')],
+                       today='2026-12-17')
+    return f"a passed date vs a running chat: {err}" if err else ""
+
+
+def case_watch_exit2():
+    errs = []
+    path = with_items([launched(1, 'running', 'feat/one')])
+    before = raw(path)
+    for label, args in (("2026-13-01", ['--today', '2026-13-01']),
+                        ("12/16/2026", ['--today', '12/16/2026']),
+                        ("2026-12-1", ['--today', '2026-12-1']),
+                        ("empty", ['--today', '']),
+                        ("no --today", []),
+                        ("a flag other than --today", ['--day', '2026-12-16'])):
+        err = shape_refused(run(['watch', path] + args, ""))
+        if err:
+            errs.append(f"{label}: {err}")
+    err = shape_refused(run(['watch', os.path.join(WORK, 'missing', 'x.json'), '--today',
+                             '2026-12-16'], ""))
+    if err:
+        errs.append(f"missing state file: {err}")
+    bad = state_path()
+    os.makedirs(os.path.dirname(bad))
+    with open(bad, 'w', encoding='utf-8') as f:
+        json.dump({"date": "2026-12-16", "items": "x"}, f)
+    err = shape_refused(run(['watch', bad, '--today', '2026-12-16'], ""))
+    if err:
+        errs.append(f"wrong-shape state file: {err}")
+    if raw(path) != before:
+        errs.append("state file changed")
+    return '; '.join(errs)
+
+
+def case_timeouts():
+    with open(os.path.abspath(__file__), encoding='utf-8') as f:
+        tree = ast.parse(f.read())
+    lines = [n.lineno for n in ast.walk(tree)
+             if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+             and n.func.attr == 'run' and getattr(n.func.value, 'id', None) == 'subprocess'
+             and 'timeout' not in [k.arg for k in n.keywords]]
+    return f"subprocess.run without timeout= at line(s) {lines}" if lines else ""
+
+
+cases = [
+    ("every subprocess.run in this test passes timeout=", case_timeouts),
+    ("init writes each item as not-started, launch and where null", case_init_not_started),
+    ("init: items ranks that differ from board.today exit 2, nothing written",
+     case_init_ranks_differ),
+    ("init: a PHI string exits 1, names the path not the value, nothing written",
+     case_init_phi),
+    ("init over today's state keeps a launch by equal command; a new command starts fresh",
+     case_carry_over),
+    ("rule 2: a merged PR is done", case_pr_merged),
+    ("rule 2: Jira Closed is done", case_jira_closed),
+    ("rule 2: plan open 0, done 3 is done", case_plan_done),
+    ("rule 5: a running chat is running", case_running),
+    ("rule 6: an idle chat is your-turn", case_idle),
+    ("rule 6: a waiting_for_user chat is your-turn", case_waiting),
+    ("rule 7: no chats is not-started", case_no_chats),
+    ("rule order: a merged PR beats a running chat", case_merged_beats_running),
+    ("updated equals facts.now; output is sorted JSON", case_updated),
+    ("exit 2: missing state file, stdin not JSON, unknown subcommand", case_exit2),
+    ("board: wrong-shape facts exit 2 with one line, state file unchanged",
+     case_board_facts_shape),
+    ("board: a wrong-shape state file exits 2 with one line, state file unchanged",
+     case_board_state_shape),
+    ("init: ranks that are not all integers exit 2, nothing written", case_init_rank_types),
+    ("init: a list command exits 2, nothing written", case_init_command_list),
+    ("rule 2: an old done stays done when the rank is not in facts.items", case_done_absent),
+    ("board: a PHI workspace name exits 1, names items[0].where not the value, nothing written",
+     case_board_phi_where),
+    ("workspace: a match by launch ID beats a branch match", case_launch_beats_branch),
+    ("workspace: no refs.branch matches one branch under <ticket>/", case_ticket_prefix),
+    ("workspace: two branch matches give no workspace", case_two_branch_matches),
+    ("workspace: an archived workspace does not match by branch", case_archived),
+    ("chats: self_session is never one of the item's chats", case_self_session),
+    ("rule 1: an out-of-scope item keeps its state and where", case_out_of_scope),
+    ("rule 3: each failed source keeps the old state, one stderr line without the value; "
+     "a done source beats a failed one", case_failed_reads),
+    ("board: a workspaces string exits 2 with one line, state file unchanged",
+     case_workspaces_string),
+    ("rule 4: a missing launched workspace, a launch chat in error, a failed launched "
+     "workspace are failed", case_failed_launch),
+    ("board: two runs with the same input give byte-identical stdout and state file",
+     case_deterministic),
+    ("init, board | artifact-render.py digest - renders", case_pipeline),
+    ("plan rule 1: a rank that is not an item is skipped", case_plan_rule1),
+    ("plan rule 2: a null command is skipped", case_plan_rule2),
+    ("plan rule 3: a launched item is skipped, naming its workspace", case_plan_rule3),
+    ("plan rule 4: a PHI command or workspace name is a skip with the rank and PHI pattern "
+     "only; other picks still plan", case_plan_rule4),
+    ("plan rule 5: two branch or ticket-prefix matches are skipped, naming both",
+     case_plan_rule5),
+    ("plan rule 6: a running chat in the workspace is skipped", case_plan_rule6),
+    ("plan: a running self_session chat does not block", case_plan_self_session),
+    ("plan rule 7: a second pick for the same workspace is skipped", case_plan_rule7),
+    ("plan rule 8: one match is a new-chat in it", case_plan_rule8),
+    ("plan rule 9: no match, null or error workspaces is a new-workspace on refs.branch",
+     case_plan_rule9),
+    ("plan: no refs.branch gives base_branch null; no refs.ticket gives digest-<date>-<rank>",
+     case_plan_a1_fallback),
+    ("plan: an archived match is ignored", case_plan_archived),
+    ("plan: model by family and highest version; an unlisted effort is null",
+     case_plan_models),
+    ("plan: picks \"1,3\" and \"1 3\" give the same output, deduplicated, in rank order",
+     case_plan_picks),
+    ("plan: the state file's bytes are unchanged", case_plan_writes_nothing),
+    ("plan: bad picks, bad input, a missing state file exit 2 with one line",
+     case_plan_exit2),
+    ("record: one launch is stored on its item and nothing else changes", case_record_one),
+    ("record: an unknown rank, a bad kind, a repeated rank, a second record exit 2, nothing "
+     "written", case_record_refused),
+    ("record: wrong-shape input, a missing state file exit 2 with one line, nothing written",
+     case_record_shape),
+    ("record: a PHI workspace name exits 1, names the path not the value, nothing written",
+     case_record_phi),
+    ("record, then plan skips that rank as already launched", case_record_then_plan),
+    ("changes: a launched chat that went running to idle is listed, nothing written",
+     case_changes_idle),
+    ("changes: nothing is listed when no state changed", case_changes_none),
+    ("changes: an item whose stored state is done is skipped", case_changes_skips_done),
+    ("changes: an item that was not launched is ignored", case_changes_not_launched),
+    ("changes: ranks are listed ascending", case_changes_sorted),
+    ("changes: a workspaces error, null or string", case_changes_workspaces),
+    ("watch rules 1 to 3, 4 and 5 give their wait and reason", case_watch_rules),
+    ("watch: a passed date beats a running chat", case_watch_order),
+    ("watch: a bad --today, a missing or wrong-shape state file exit 2; nothing written",
+     case_watch_exit2),
+]
+
+bad = 0
+total = 0
+try:
+    for why, fn in cases:
+        total += 1
+        try:
+            err = fn()
+        except Exception as e:
+            err = f"{type(e).__name__}: {e}"
+        if err:
+            bad += 1
+        print(f"  {'✓' if not err else '✗'} {why}{'  — ' + err if err else ''}")
+finally:
+    shutil.rmtree(WORK, ignore_errors=True)
+
+print(f"\ntest-digest-state: {total - bad}/{total} — {'PASS' if not bad else 'FAIL'}")
+sys.exit(1 if bad else 0)

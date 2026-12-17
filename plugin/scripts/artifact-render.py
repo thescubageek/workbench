@@ -82,11 +82,14 @@ VIEWS = {
     ),
     'digest': obj(
         date='str',
+        updated='str',
         pulse='str',
         first_move='str',
         today=lst(obj(
             rank='int', item='str', complexity='str', model='str', effort='str',
-            fan_out='str', bucket='str')),
+            fan_out='str', bucket='str',
+            state=enum('not-started', 'running', 'your-turn', 'done', 'failed'),
+            where=null('str'))),
         progress=lst('str'),
         needs_review=lst('str'),
         blocked=lst('str'),

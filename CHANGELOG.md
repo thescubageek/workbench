@@ -11,6 +11,63 @@ requires `shellcheck` and `python3` and fails loudly without them. A contributor
 the checks at 2.1.0 cannot at 3.0.0 without installing two tools, and no reading of "removed or
 renamed stages" would have warned them.
 
+## [4.3.0] — 2026-12-17
+
+In a Conductor session, `/wb:daily-digest` now starts the Today items you pick and keeps its
+board current. In a session without Conductor's `PublishArtifact` tool, its output does not
+change. No stage was added or removed.
+
+### Added
+
+- **The launch question and launch.** After the board, the digest lists each Today item that has
+  a command and no launch, and asks which ranks to start. Each pick starts as a new chat in the
+  one workspace that matches its branch or ticket, or in a new workspace when none matches. The
+  launch skips a pick, and gives the reason, when several workspaces match, a chat there is
+  running, or an earlier pick uses that workspace. A reply that names no listed rank starts nothing.
+- **`/wb:daily-digest refresh`** re-checks today's board items against their PRs, Jira issues,
+  plans and workspaces. It then republishes the board. It runs no collector, does not re-rank
+  and writes no digest file.
+- **The watch.** A background timer checks the launched items and republishes the board when one
+  changes state. It waits 4 minutes while a launched chat runs and 20 minutes otherwise. It
+  stops when every launched item is `done` or `failed`, or when the board's date has passed.
+- **`plugin/scripts/digest-state.py`** keeps the day's state file,
+  `.context/daily-digest/<YYYY-MM-DD>.state.json`. Its subcommands are `init`, `board`, `plan`,
+  `record`, `changes` and `watch`. It scans every string it writes for PHI patterns.
+- **Contract tests** `test-digest-state` and `test-gated-wording`. The second checks that each
+  `**Conductor sessions:` paragraph keeps its silence sentence, so a session without Conductor
+  adds no note.
+- **`plugin/skills/daily-digest/conductor.md`** holds the *Launch*, *Refresh* and *Watch*
+  procedures. A session without the Conductor tools never reads it.
+
+### Changed
+
+- The digest board gains `updated`, `state` and `where` keys and an Updated footer. Each Today
+  row shows its state (`not-started`, `running`, `your-turn`, `done` or `failed`) and the
+  workspace that holds its chat.
+- `artifact-views.md` now allows one embed line for each publish of the board. It also says an
+  artifact can show status that the stage read from its sources.
+- The `daily-digest` argument hint is `[since-date?|refresh] [project-or-ticket?]`.
+- The PHI rule now names two more channels: Conductor chat messages and workspace names.
+- The `help` signature for `daily-digest` matches the new argument hint.
+
+### Not changed, deliberately
+
+- **The digest's printed output outside Conductor.** Without `PublishArtifact`, every run prints
+  its output word for word as at 4.2.1. Only `/wb:daily-digest refresh` is new there: it prints
+  one line and stops. `digest-template.md` is unchanged.
+- **Ranking and tiers.** The launch uses each item's model family and effort. It drops an effort
+  that the chosen model does not list.
+- **The launched chat.** It runs the installed plugin, so it does not carry this version's
+  changes until you update.
+
+### Migration
+
+None. Update the plugin and restart:
+
+```bash
+claude plugin update wb@thescubageek-workbench
+```
+
 ## [4.2.1] — 2026-12-16
 
 A bugfix for the artifact view templates. No stage was added or removed, and no stage requires

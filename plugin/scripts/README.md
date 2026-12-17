@@ -139,7 +139,7 @@ runs before cutting a release.
 ./plugin/scripts/check
 ```
 
-Runs, in order: `shellcheck-gate` (shellcheck ≥ 0.9.0 required), `lint --all`, `check-guards`, `test-guards`, `test-count`, `test-phi-patterns`, `test-quiet`, `test-check`, `test-lint`, `test-prime`, `test-pr-template`, `test-wbte-dictionary`, `test-pr-identity`, `test-plan-view`, `test-artifact-render`, `evals/link_check.py`, `evals/token_check.py`. **Every
+Runs, in order: `shellcheck-gate` (shellcheck ≥ 0.9.0 required), `lint --all`, `check-guards`, `test-guards`, `test-count`, `test-phi-patterns`, `test-quiet`, `test-check`, `test-lint`, `test-prime`, `test-pr-template`, `test-wbte-dictionary`, `test-pr-identity`, `test-plan-view`, `test-artifact-render`, `test-gated-wording`, `test-digest-state`, `evals/link_check.py`, `evals/token_check.py`. **Every
 gate runs even after one fails** — knowing that something is broken is less useful than knowing
 which things are. Exits 0 only if all of them pass.
 
@@ -458,6 +458,32 @@ Contract tests for `artifact-render.py`. Every render goes to a temporary `--roo
 
 ```bash
 ./plugin/scripts/test-artifact-render
+```
+
+### `test-gated-wording`
+
+Contract test for the silence sentence in every Conductor-gated paragraph. It reads each `skills/*/SKILL.md` at run time and finds every paragraph that holds the `**Conductor sessions:` marker. Each paragraph must say that the output outside Conductor is complete, word for word, and that no note is added. A count under 8 fails, so a broken extractor cannot pass by finding nothing. Planted paragraphs check that a missing, changed or split sentence fails. Run after adding or changing a gated paragraph.
+
+```bash
+./plugin/scripts/test-gated-wording
+```
+
+### `digest-state.py`
+
+Keeps the `daily-digest` board's state file and builds the board from it. `init` writes the state file from the day's board and items. `board` reads fresh facts on stdin, sets each item's state and workspace with a fixed rule order, writes them to the state file, and prints the board JSON. The same input always gives the same output. The contract is in the script's docstring.
+
+```bash
+"${CLAUDE_PLUGIN_ROOT}/scripts/digest-state.py" board ".context/daily-digest/<YYYY-MM-DD>.state.json" < facts.json
+```
+
+Exit 0 is done, exit 1 is a PHI pattern in the input with one stderr line that never holds the value, and exit 2 is a script that cannot run, with one stderr line. It needs python3 3.9 or later and only the standard library.
+
+### `test-digest-state`
+
+Contract tests for `digest-state.py`. Every state file is built in a temporary directory. The tests cover `init`, each state rule, workspace matching, failed reads, the PHI refusal, byte-identical output on two runs, and a pipeline from `board` into `artifact-render.py digest`. Run after changing `digest-state.py`.
+
+```bash
+./plugin/scripts/test-digest-state
 ```
 
 ### `artifact-templates/`

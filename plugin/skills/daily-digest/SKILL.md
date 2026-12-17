@@ -1,7 +1,7 @@
 ---
 name: daily-digest
 description: Morning "catch me up + plan my day" orchestrator. Restores active-project context, pulls what changed since yesterday across Jira (including comments and @mentions directed at you), wb plans, git/GitHub PRs, Sentry, Notion, Gmail, and Calendar, then produces a prioritized, session-sustainable day plan — buckets work into Progress / Needs-review / Today / Blocked, assigns each task a complexity→(model, effort, parallelism) tier for cost-optimized results, budgets the day against the rolling 5-hour usage window and your meetings, and hands work off to forge / review skills / fetch-issues with touch-grass pacing (including breaks). Use at the start of a work session, or when the user says "daily digest", "morning digest", "catch me up", "what should I work on today", "start my day", "plan my day", "standup for myself".
-argument-hint: "[since-date?] [project-or-ticket?]"
+argument-hint: "[since-date?|refresh] [project-or-ticket?]"
 ---
 
 # Daily Digest
@@ -60,6 +60,7 @@ in isolation (use `fetch-issues`), or executing one ticket (use `forge`).
    since the **last digest run** (read `.context/daily-digest/last-run`), else 24h.
    **Weekend-aware:** on a Monday with no last-run, reach back to Friday morning.
    Returning from time off → the user says so; widen accordingly.
+   The word `refresh` is not a window. It selects refresh mode (*Refresh* below).
 2. **Focus** (`$2`, optional) — a project dir or ticket to center the day on. Default:
    auto-detect the active project (Phase 0).
 3. **Identity** — the current user (for "assigned to me" / "review-requested:@me"
@@ -241,13 +242,52 @@ exhausting the rolling **5-hour usage window** or ignoring your calendar.
 5. **Conductor sessions: the board.** This item applies only in a session whose tool list
    has `mcp__conductor__PublishArtifact`, loaded or deferred. There, after the presentation,
    read [../../docs/reference/artifact-views.md](../../docs/reference/artifact-views.md) NOW
-   and publish the `digest` view. Build its JSON from the same PHI-free content as the digest
-   file. The slug is the date. The scripts directory is `${CLAUDE_PLUGIN_ROOT}/scripts`.
-   Publish the board to Conductor only. If the renderer refuses a PHI pattern, the digest file
-   holds the same identifier: scrub the file first, then print the gap line.
+   and publish the `digest` view through the day's state file, as its `### digest` section
+   shows. Build the board JSON from the same PHI-free content as the digest file, without
+   `updated`, `state` and `where`. Build one item per Today row, with its rank, model, effort,
+   `refs` and `command`. Its `refs` are the row's `ticket`, `pr` URL, `plan` directory,
+   `handoff` absolute path and `branch`, each `null` when the row has none. Its `command` is
+   the Entry point when that starts with `/`. Else, for an item with a handoff, it is
+   `/wb:resume-handoff <absolute path>`. Else, for an item with a plan directory, it is
+   `/wb:forge <plan directory>`. Else it is `null`. Run `digest-state.py init` on
+   `.context/daily-digest/<YYYY-MM-DD>.state.json` with `{date, board, items}`. Then run
+   `digest-state.py board` on that file, render its output and publish. The slug is the date.
+   The scripts directory is `${CLAUDE_PLUGIN_ROOT}/scripts`. Publish the board to Conductor
+   only. If `digest-state.py` or the renderer refuses a PHI pattern, the digest file holds the
+   same identifier: scrub the file first, then print the gap line.
    In any other session, the presentation above is the complete output, word for word. Add no
    note about a board, because headless runs and evals compare this output line by line, and
    a note there is a regression.
+6. **Conductor sessions: launch.** This item applies only in a session whose tool list has
+   both `mcp__conductor__PublishArtifact` and `mcp__conductor__CreateWorkspace`, loaded or
+   deferred. There, after the board, read [conductor.md](conductor.md)'s *Launch* section NOW
+   and follow it. In any other session, the presentation above is the complete output, word
+   for word. Add no note about a launch, because headless runs and evals compare this output
+   line by line, and a note there is a regression.
+
+---
+
+## Refresh
+
+**Conductor sessions: refresh.** This paragraph applies only in a session whose tool list has
+both `mcp__conductor__PublishArtifact` and `mcp__conductor__CreateWorkspace`, loaded or
+deferred. There, read [conductor.md](conductor.md)'s *Refresh* section NOW and follow it.
+Otherwise print
+`` `refresh` updates the digest board in Conductor. Run `/wb:daily-digest` for a new digest. ``
+and stop. In any other session, that line is the complete output, word for word. Add no note
+about a board, because headless runs and evals compare this output line by line, and a note
+there is a regression.
+
+---
+
+## Watch
+
+**Conductor sessions: the watch.** This paragraph applies only in a session whose tool list
+has both `mcp__conductor__PublishArtifact` and `mcp__conductor__CreateWorkspace`, loaded or
+deferred. There, read [conductor.md](conductor.md)'s *Watch* section NOW and follow it.
+In any other session, the output above is the complete output, word for word. Add no note
+about a watch, because headless runs and evals compare this output line by line, and a note
+there is a regression.
 
 ---
 
@@ -267,8 +307,8 @@ collectors at that file hands it to them, not to you. A rule whose matcher is in
 were never told to open is a rule with nothing to apply.
 
 - **Never write PHI** into the digest, `.context/` files, `bd` issues, commit
-  messages, or clipboard. Refer to work by ticket key / PR number / issue title —
-  never by patient name, DOB, address, contact info, or **Member ID**.
+  messages, Conductor chat messages, workspace names, or clipboard. Refer to work by ticket
+  key / PR number / issue title — never by patient name, DOB, address, contact info, or **Member ID**.
 
   **Member IDs are matched, not described.** The patterns are canonical in
   [sources.md](sources.md) under *PHI patterns* — they live there because that is the file

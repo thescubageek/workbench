@@ -278,9 +278,9 @@ Walks open questions, assumptions and pending decisions one at a time, recording
 
 End-to-end sequencer: runs a ticket through research → design → tasks (default stop) → implement → validate, enforcing barriers and confirming before each transition. Re-entrant — detects pipeline state from the documents.
 
-### `/wb:daily-digest [since-date] [project-or-ticket]`
+### `/wb:daily-digest [since-date|refresh] [project-or-ticket]`
 
-Morning "catch me up + plan my day" orchestrator. Restores active-project context, pulls what changed since yesterday across Jira, wb plans, git/GitHub PRs, Sentry, Notion, Gmail, and Calendar, reconciles the same work item across sources, then produces a prioritized, session-sustainable day plan — with a complexity→(model, effort) tier per task and touch-grass pacing to stay inside the 5-hour window.
+Morning "catch me up + plan my day" orchestrator. Restores active-project context, pulls what changed since yesterday across Jira, wb plans, git/GitHub PRs, Sentry, Notion, Gmail, and Calendar, reconciles the same work item across sources, then produces a prioritized, session-sustainable day plan — with a complexity→(model, effort) tier per task and touch-grass pacing to stay inside the 5-hour window. In Conductor, `refresh` re-checks today's board items and republishes the board.
 
 ### `/wb:model-help [handoff-or-spec]`
 

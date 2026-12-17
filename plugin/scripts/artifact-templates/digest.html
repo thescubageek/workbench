@@ -34,6 +34,7 @@
   ol.waves { margin: 0; padding-left: 20px; }
   ol.waves li { padding: 3px 0; font-size: 12px; }
   .note { font-size: 12px; color: var(--muted-foreground, #6b7280); }
+  #updated { margin: 12px 0 0; }
 </style>
 </head>
 <body>
@@ -51,6 +52,7 @@
   </div>
 </div>
 <section class="card wide"><h2>Day plan</h2><ol class="waves" id="waves"></ol></section>
+<p id="updated" class="note"></p>
 <script type="application/json" id="wb-data">/*WB-DATA*/</script>
 <script>
   const d = JSON.parse(document.getElementById('wb-data').textContent);
@@ -60,14 +62,17 @@
   $('date').textContent = 'Daily digest — ' + d.date;
   $('pulse').textContent = d.pulse;
   $('first-move').textContent = d.first_move;
+  $('updated').textContent = 'Updated ' + d.updated + '. Run /wb:daily-digest refresh in this workspace to update.';
 
   const level = (c) => ({ trivial: 'ok', moderate: 'warn', complex: 'bad', critical: 'bad' })[c.toLowerCase()] || 'none';
+  const stateLevel = (s) => ({ done: 'ok', 'your-turn': 'warn', failed: 'bad' })[s] || 'none';
   for (const t of d.today) {
     const li = el('li');
     const body = el('span', null, t.item);
     body.append(el('span', 'bucket', t.bucket));
+    if (t.where !== null) body.append(el('span', 'bucket', 'in ' + t.where));
     const chips = el('span', 'chips');
-    chips.append(el('span', 'chip ' + level(t.complexity), t.complexity), el('span', 'chip none', t.model + ' / ' + t.effort), el('span', 'chip none', 'fan-out: ' + t.fan_out));
+    chips.append(el('span', 'chip ' + stateLevel(t.state), t.state), el('span', 'chip ' + level(t.complexity), t.complexity), el('span', 'chip none', t.model + ' / ' + t.effort), el('span', 'chip none', 'fan-out: ' + t.fan_out));
     li.append(el('span', 'rank', t.rank), body, chips);
     $('today').append(li);
   }
