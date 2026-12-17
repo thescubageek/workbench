@@ -258,6 +258,12 @@ exhausting the rolling **5-hour usage window** or ignoring your calendar.
    In any other session, the presentation above is the complete output, word for word. Add no
    note about a board, because headless runs and evals compare this output line by line, and
    a note there is a regression.
+6. **Conductor sessions: launch.** This item applies only in a session whose tool list has
+   both `mcp__conductor__PublishArtifact` and `mcp__conductor__CreateWorkspace`, loaded or
+   deferred. There, after the board, read [conductor.md](conductor.md)'s *Launch* section NOW
+   and follow it. In any other session, the presentation above is the complete output, word
+   for word. Add no note about a launch, because headless runs and evals compare this output
+   line by line, and a note there is a regression.
 
 ---
 
@@ -290,8 +296,8 @@ collectors at that file hands it to them, not to you. A rule whose matcher is in
 were never told to open is a rule with nothing to apply.
 
 - **Never write PHI** into the digest, `.context/` files, `bd` issues, commit
-  messages, or clipboard. Refer to work by ticket key / PR number / issue title —
-  never by patient name, DOB, address, contact info, or **Member ID**.
+  messages, Conductor chat messages, workspace names, or clipboard. Refer to work by ticket
+  key / PR number / issue title — never by patient name, DOB, address, contact info, or **Member ID**.
 
   **Member IDs are matched, not described.** The patterns are canonical in
   [sources.md](sources.md) under *PHI patterns* — they live there because that is the file
