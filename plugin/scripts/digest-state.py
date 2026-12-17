@@ -6,6 +6,9 @@ digest-state.py board <state-file>   stdin: facts        stdout: board JSON
 digest-state.py plan  <state-file> --picks "<ranks>"
                                      stdin: launch input stdout: launches JSON
 digest-state.py record <state-file>  stdin: launch results stdout: nothing
+digest-state.py changes <state-file> stdin: facts        stdout: {"changed": [...]}
+digest-state.py watch <state-file> --today <YYYY-MM-DD>
+                                     stdout: {"wait", "reason"}
 
 exit 0  done
 exit 1  refused input, a PHI pattern. One stderr line, `PHI pattern in <path>`, never the
@@ -80,6 +83,20 @@ Every launch is checked before anything is written, so one failure writes nothin
 input is scanned for PHI first. Exit 2 when a rank is not an item, an item already has a
 launch, a rank appears twice, kind is not new-chat or new-workspace, or the input is not the
 shape above (the rank an integer, every other value a string).
+
+changes: stdin is board's facts; items is ignored. Each item with a launch and a stored state
+other than done gets the state board's rules 4 to 7 give from workspaces alone. stdout is
+{"changed": [<rank>, ...]}, ascending, for each item whose state differs from the stored one.
+workspaces as {"error"} or null gives an empty list, and {"error"} prints
+`digest-state: workspaces read failed` on stderr. changes writes nothing.
+
+watch: reads the state file only and writes nothing. --today must be a YYYY-MM-DD date.
+stdout is {"wait": <seconds> | null, "reason"}. The first rule that holds:
+  1 date passed                    --today is later than the state file's date: null
+  2 nothing launched               no item has a launch: null
+  3 all launched items finished    every launched item is done or failed: null
+  4 a launched chat is running     a launched item's state is running: 240
+  5 no launched chat is running    1200
 """
 import importlib.util
 import json
@@ -87,6 +104,7 @@ import os
 import re
 import sys
 import tempfile
+from datetime import date as Date
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RENDERER = os.path.join(HERE, 'artifact-render.py')
@@ -262,6 +280,10 @@ def next_state(item, src, in_scope, workspaces, self_session, warnings):
         return old
     if not listed:
         return 'not-started', where
+    return chat_state(item, ws, self_session), where
+
+
+def chat_state(item, ws, self_session):
     chats = [c for c in (ws or {}).get('chats') or []
              if isinstance(c, dict) and (self_session is None or c.get('id') != self_session)]
     launch = item.get('launch')
@@ -269,13 +291,13 @@ def next_state(item, src, in_scope, workspaces, self_session, warnings):
         launch_chat = [c for c in chats if c.get('id') == launch.get('chat_id')]
         if ws is None or ws.get('state') == 'failed' \
                 or any(c.get('state') == 'error' for c in launch_chat):
-            return 'failed', where
+            return 'failed'
     states = [c.get('state') for c in chats]
     if 'running' in states:
-        return 'running', where
+        return 'running'
     if 'idle' in states or 'waiting_for_user' in states:
-        return 'your-turn', where
-    return 'not-started', where
+        return 'your-turn'
+    return 'not-started'
 
 
 def cmd_board(path):
@@ -440,15 +462,64 @@ def cmd_record(path):
     write_state(path, state)
 
 
-COMMANDS = {'init': cmd_init, 'board': cmd_board, 'plan': cmd_plan, 'record': cmd_record}
+def cmd_changes(path):
+    state = read_state(path)
+    facts = read_stdin()
+    if not isinstance(facts, dict):
+        fail("facts are not the expected shape")
+    workspaces = facts.get('workspaces')
+    if not (workspaces is None or isinstance(workspaces, list) or is_error(workspaces)):
+        fail("facts are not the expected shape")
+    changed = []
+    if isinstance(workspaces, list):
+        for item in state['items']:
+            if isinstance(item.get('launch'), dict) and item.get('state') != 'done':
+                ws = workspace_of(item, workspaces)
+                if chat_state(item, ws, facts.get('self_session')) != item.get('state'):
+                    changed.append(item['rank'])
+    elif is_error(workspaces):
+        print("digest-state: workspaces read failed", file=sys.stderr)
+    print(json.dumps({'changed': sorted(changed)}, sort_keys=True))
+
+
+def valid_date(text):
+    try:
+        return bool(re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', text)) \
+            and bool(Date.fromisoformat(text))
+    except ValueError:
+        return False
+
+
+def cmd_watch(path, today):
+    if not valid_date(today):
+        fail("--today is not a YYYY-MM-DD date")
+    state = read_state(path)
+    launched = [i for i in state['items'] if isinstance(i, dict) and i.get('launch') is not None]
+    if isinstance(state.get('date'), str) and today > state['date']:
+        wait, reason = None, 'date passed'
+    elif not launched:
+        wait, reason = None, 'nothing launched'
+    elif all(i.get('state') in ('done', 'failed') for i in launched):
+        wait, reason = None, 'all launched items finished'
+    elif any(i.get('state') == 'running' for i in launched):
+        wait, reason = 240, 'a launched chat is running'
+    else:
+        wait, reason = 1200, 'no launched chat is running'
+    print(json.dumps({'wait': wait, 'reason': reason}, sort_keys=True))
+
+
+COMMANDS = {'init': cmd_init, 'board': cmd_board, 'plan': cmd_plan, 'record': cmd_record,
+            'changes': cmd_changes, 'watch': cmd_watch}
+
+FLAGS = {'plan': '--picks', 'watch': '--today'}
 
 
 def main(argv):
     if not argv or argv[0] not in COMMANDS \
-            or len(argv) != (4 if argv[0] == 'plan' else 2) \
-            or (argv[0] == 'plan' and argv[2] != '--picks'):
-        fail('usage: digest-state.py init|board|record <state-file>, '
-             'or plan <state-file> --picks "<ranks>"')
+            or len(argv) != (4 if argv[0] in FLAGS else 2) \
+            or (argv[0] in FLAGS and argv[2] != FLAGS[argv[0]]):
+        fail('usage: digest-state.py init|board|record|changes <state-file>, '
+             'plan <state-file> --picks "<ranks>", or watch <state-file> --today <YYYY-MM-DD>')
     try:
         COMMANDS[argv[0]](argv[1], *argv[3:])
     except Exception:

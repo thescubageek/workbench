@@ -839,6 +839,169 @@ def case_record_then_plan():
     return expect_plan(path, '1', launch_input([]), [skip(1, 'already launched in lisbon')])
 
 
+def launched(rank, state, branch=None, **extra):
+    return dict(item(rank, f"/wb:forge TB-{rank}", branch or f"feat/{rank}"), launch=LAUNCH,
+                state=state, where='lisbon', **extra)
+
+
+def with_items(items, **top):
+    path = setup([item(i['rank'], i['command'], i['refs']['branch']) for i in items])
+    data = read(path)
+    data['items'] = items
+    data.update(top)
+    with open(path, 'w', encoding='utf-8') as f:
+        json.dump(data, f)
+    return path
+
+
+def changes(path, f):
+    r = run(['changes', path], f)
+    if r.returncode != 0:
+        raise RuntimeError(f"changes exit {r.returncode}: {r.stderr.strip()}")
+    if r.stdout.strip() != json.dumps(json.loads(r.stdout), sort_keys=True):
+        raise RuntimeError("output is not sorted JSON")
+    return json.loads(r.stdout)['changed'], r.stderr
+
+
+def case_changes_idle():
+    path = with_items([launched(1, 'running', 'feat/one')])
+    before = raw(path)
+    got, _ = changes(path, facts([ws('lisbon', 'feat/one', ['idle'])]))
+    if got != [1]:
+        return f"changed {got}, want [1]"
+    return "state file changed" if raw(path) != before else ""
+
+
+def case_changes_none():
+    second = dict(launched(2, 'your-turn', 'feat/two'),
+                  launch=dict(LAUNCH, workspace_id='id-porto'))
+    path = with_items([launched(1, 'running', 'feat/one'), second])
+    got, err = changes(path, facts([ws('lisbon', 'feat/one', ['running']),
+                                    ws('porto', 'feat/two', ['idle'])]))
+    return f"changed {got}, stderr {err!r}" if got != [] or err else ""
+
+
+def case_changes_skips_done():
+    path = with_items([launched(1, 'done', 'feat/one')])
+    got, _ = changes(path, facts([ws('lisbon', 'feat/one', ['running'])]))
+    return f"changed {got}, want []" if got else ""
+
+
+def case_changes_not_launched():
+    path = with_items([item(1, '/wb:forge TB-1', 'feat/one')])
+    got, _ = changes(path, facts([ws('lisbon', 'feat/one', ['running'])]))
+    return f"changed {got}, want []" if got else ""
+
+
+def case_changes_sorted():
+    its = [launched(3, 'running', 'feat/three'), launched(1, 'running', 'feat/one')]
+    for it in its:
+        it['launch'] = dict(LAUNCH, workspace_id=f"id-w{it['rank']}")
+    path = with_items(its)
+    got, _ = changes(path, facts([ws('w1', 'x', ['idle']), ws('w3', 'y', ['idle'])]))
+    return f"changed {got}, want [1, 3]" if got != [1, 3] else ""
+
+
+def case_changes_workspaces():
+    errs = []
+    path = with_items([launched(1, 'running', 'feat/one')])
+    before = raw(path)
+    r = run(['changes', path], facts({"error": "SECRET-VALUE-7731"}))
+    if r.returncode != 0 or json.loads(r.stdout) != {"changed": []}:
+        errs.append(f"error: exit {r.returncode}, stdout {r.stdout!r}")
+    if r.stderr != "digest-state: workspaces read failed\n":
+        errs.append(f"error: stderr {r.stderr!r}")
+    r = run(['changes', path], facts(None))
+    if r.returncode != 0 or json.loads(r.stdout) != {"changed": []} or r.stderr:
+        errs.append(f"null: exit {r.returncode}, stdout {r.stdout!r}, stderr {r.stderr!r}")
+    r = run(['changes', path], facts("lisbon"))
+    err = shape_refused(r)
+    if err:
+        errs.append(f"string: {err}")
+    if raw(path) != before:
+        errs.append("state file changed")
+    return '; '.join(errs)
+
+
+def watching(items, date='2026-12-16', today='2026-12-16'):
+    path = with_items(items, date=date)
+    before = raw(path)
+    r = run(['watch', path, '--today', today], "")
+    if r.returncode != 0:
+        raise RuntimeError(f"watch exit {r.returncode}: {r.stderr.strip()}")
+    if raw(path) != before:
+        raise RuntimeError("state file changed")
+    if r.stdout.strip() != json.dumps(json.loads(r.stdout), sort_keys=True):
+        raise RuntimeError("output is not sorted JSON")
+    return json.loads(r.stdout)
+
+
+def expect_watch(wait, reason, *args, **kw):
+    got = watching(*args, **kw)
+    if got != {"wait": wait, "reason": reason}:
+        return f"got {got}"
+    return ""
+
+
+def case_watch_rules():
+    errs = []
+    plain = item(1, '/wb:forge TB-1', 'feat/one')
+    for label, wait, reason, its in (
+            ("rule 2", None, "nothing launched", [plain]),
+            ("rule 3", None, "all launched items finished",
+             [launched(1, 'done', 'feat/one'), launched(2, 'failed', 'feat/two')]),
+            ("rule 4", 240, "a launched chat is running",
+             [launched(1, 'done', 'feat/one'), launched(2, 'running', 'feat/two')]),
+            ("rule 5", 1200, "no launched chat is running",
+             [launched(1, 'your-turn', 'feat/one'), launched(2, 'done', 'feat/two')])):
+        err = expect_watch(wait, reason, its)
+        if err:
+            errs.append(f"{label}: {err}")
+    err = expect_watch(None, "date passed", [plain], today='2026-12-17')
+    if err:
+        errs.append(f"rule 1: {err}")
+    err = expect_watch(1200, "no launched chat is running", [launched(1, 'idle', 'feat/one')],
+                       date='2026-12-17', today='2026-12-16')
+    if err:
+        errs.append(f"an earlier --today: {err}")
+    return '; '.join(errs)
+
+
+def case_watch_order():
+    err = expect_watch(None, "date passed", [launched(1, 'running', 'feat/one')],
+                       today='2026-12-17')
+    return f"a passed date vs a running chat: {err}" if err else ""
+
+
+def case_watch_exit2():
+    errs = []
+    path = with_items([launched(1, 'running', 'feat/one')])
+    before = raw(path)
+    for label, args in (("2026-13-01", ['--today', '2026-13-01']),
+                        ("12/16/2026", ['--today', '12/16/2026']),
+                        ("2026-12-1", ['--today', '2026-12-1']),
+                        ("empty", ['--today', '']),
+                        ("no --today", []),
+                        ("a flag other than --today", ['--day', '2026-12-16'])):
+        err = shape_refused(run(['watch', path] + args, ""))
+        if err:
+            errs.append(f"{label}: {err}")
+    err = shape_refused(run(['watch', os.path.join(WORK, 'missing', 'x.json'), '--today',
+                             '2026-12-16'], ""))
+    if err:
+        errs.append(f"missing state file: {err}")
+    bad = state_path()
+    os.makedirs(os.path.dirname(bad))
+    with open(bad, 'w', encoding='utf-8') as f:
+        json.dump({"date": "2026-12-16", "items": "x"}, f)
+    err = shape_refused(run(['watch', bad, '--today', '2026-12-16'], ""))
+    if err:
+        errs.append(f"wrong-shape state file: {err}")
+    if raw(path) != before:
+        errs.append("state file changed")
+    return '; '.join(errs)
+
+
 def case_timeouts():
     with open(os.path.abspath(__file__), encoding='utf-8') as f:
         tree = ast.parse(f.read())
@@ -923,6 +1086,17 @@ cases = [
     ("record: a PHI workspace name exits 1, names the path not the value, nothing written",
      case_record_phi),
     ("record, then plan skips that rank as already launched", case_record_then_plan),
+    ("changes: a launched chat that went running to idle is listed, nothing written",
+     case_changes_idle),
+    ("changes: nothing is listed when no state changed", case_changes_none),
+    ("changes: an item whose stored state is done is skipped", case_changes_skips_done),
+    ("changes: an item that was not launched is ignored", case_changes_not_launched),
+    ("changes: ranks are listed ascending", case_changes_sorted),
+    ("changes: a workspaces error, null or string", case_changes_workspaces),
+    ("watch rules 1 to 3, 4 and 5 give their wait and reason", case_watch_rules),
+    ("watch: a passed date beats a running chat", case_watch_order),
+    ("watch: a bad --today, a missing or wrong-shape state file exit 2; nothing written",
+     case_watch_exit2),
 ]
 
 bad = 0
