@@ -5,6 +5,7 @@
 <meta name="conductor-embed-aspect" content="16:9">
 <title>Review findings</title>
 <style>
+  :root { --wb-amber: light-dark(#b45309, #fbbf24); }
   body { margin: 0; padding: 18px 22px; font-family: var(--font-sans, system-ui, sans-serif); font-size: 13px; color: var(--foreground, #111827); background: var(--background, #fff); }
   header { margin-bottom: 14px; }
   h1 { font-size: 17px; margin: 0 0 4px; }
@@ -14,7 +15,7 @@
   .mono { font-family: var(--font-mono, ui-monospace, monospace); font-size: 12px; }
   .chip { display: inline-block; font-size: 11px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--border, #d0d4da); font-family: var(--font-mono, ui-monospace, monospace); white-space: nowrap; }
   .chip.ok { color: var(--success, #16a34a); border-color: color-mix(in oklab, var(--success, #16a34a) 50%, transparent); }
-  .chip.warn { color: var(--warning, #d97706); border-color: color-mix(in oklab, var(--warning, #d97706) 50%, transparent); }
+  .chip.warn { color: var(--wb-amber, #b45309); border-color: color-mix(in oklab, var(--wb-amber, #b45309) 50%, transparent); }
   .chip.bad { color: var(--destructive, #dc2626); border-color: color-mix(in oklab, var(--destructive, #dc2626) 50%, transparent); }
   .chip.none { color: var(--muted-foreground, #6b7280); }
   .note { font-size: 12px; color: var(--muted-foreground, #6b7280); }

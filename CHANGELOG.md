@@ -11,6 +11,30 @@ requires `shellcheck` and `python3` and fails loudly without them. A contributor
 the checks at 2.1.0 cannot at 3.0.0 without installing two tools, and no reading of "removed or
 renamed stages" would have warned them.
 
+## [4.2.1] — 2026-12-16
+
+A bugfix for the artifact view templates. No stage was added or removed, and no stage requires
+anything new.
+
+### Fixed
+
+- **Warning-colored text was almost invisible in Conductor.** The templates used `--warning`
+  for text and borders, but Conductor's `--warning` is a background color: `#413030` in dark
+  mode and `#faf7f5` in light mode. The "Moderate" chips and the "First move" heading on the
+  digest board, the open marks and current phase on the dashboard, and the warning chips and
+  banner on the other views were all affected. Each template now declares its own amber,
+  `light-dark(#b45309, #fbbf24)`. The mockup banner uses fixed colors.
+- `test-artifact-render` now fails on any template that reads `var(--warning`, and
+  `artifact-views.md` states the rule.
+
+### Migration
+
+None. Update the plugin and restart:
+
+```bash
+claude plugin update wb@thescubageek-workbench
+```
+
 ## [4.2.0] — 2026-12-15
 
 In a Conductor session, seven stages now publish an artifact view. A view is one extra embed line
