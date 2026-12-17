@@ -280,6 +280,17 @@ there is a regression.
 
 ---
 
+## Watch
+
+**Conductor sessions: the watch.** This paragraph applies only in a session whose tool list
+has both `mcp__conductor__PublishArtifact` and `mcp__conductor__CreateWorkspace`, loaded or
+deferred. There, read [conductor.md](conductor.md)'s *Watch* section NOW and follow it.
+In any other session, the output above is the complete output, word for word. Add no note
+about a watch, because headless runs and evals compare this output line by line, and a note
+there is a regression.
+
+---
+
 ## PHI guardrail
 
 **Applies whenever you work in a HIPAA-covered organization** — or anywhere the sources

@@ -61,7 +61,8 @@ never reads this doc, and pays no extra tokens.
 9. Print one line per pick:
    `#<rank> <command> → <workspace name> (new chat|new workspace) · <model or "default model"> / <effort or "default effort">`,
    or `#<rank> not started: <reason>`.
-10. Republish the board as *Refresh* steps 3 and 4 do, and print its embed line.
+10. Republish the board as *Refresh* steps 3 and 4 do, and print its embed line. When at least
+    one item started, arm the watch (*Watch*).
 
 ## Refresh
 
@@ -90,3 +91,47 @@ never reads this doc, and pays no extra tokens.
    writes no digest file, and `board` writes nothing when it refuses. On exit 0, print each
    `digest-state:` stderr line as a gap line, then print the embed line.
 5. Run no collector. Do not re-rank. Do not write `last-run`. Do not write the digest file.
+6. Arm the watch (*Watch*).
+
+## Watch
+
+The watch keeps one background timer, and republishes the board when a launched chat changes
+state. The watch description is `wb daily-digest watch: <state file>`. `<state file>` is the
+state file that the first arm used, `.context/daily-digest/<today>.state.json` on that day. A
+wake takes it from its notification's description. Never recompute it from today's date.
+
+1. **Arm.** Run `watch`. It prints `{"wait": <240|1200|null>, "reason": "..."}`.
+
+   ```bash
+   "${CLAUDE_PLUGIN_ROOT}/scripts/digest-state.py" watch "<state file>" --today "$(date +%F)"
+   ```
+
+   - When `wait` is `null`, stop (step 4).
+   - When this session has a pending background task with the watch description, start nothing.
+   - Else run `sleep <wait>` with the Bash tool. Set `run_in_background: true` and `timeout: 1500000`.
+   - Set the Bash `description` to the watch description, exactly. The completion notification
+     names it.
+   - Keep one timer pending at a time. Never start a second timer.
+2. **When to arm.** Arm at *Launch* step 10 when at least one item started. Arm at *Refresh*
+   step 6. Arm at the end of each wake.
+3. **Wake.** A completion notification with the watch description starts a wake.
+   - Load the tools as *Refresh* step 1 does.
+   - Gather `now`, `self_session` and `workspaces`, with their `chats`, as *Refresh* step 3
+     does.
+   - Run `changes` with these facts:
+
+     ```bash
+     cat <<'WB_WATCH_JSON' | "${CLAUDE_PLUGIN_ROOT}/scripts/digest-state.py" changes "<state file>"
+     <the facts>
+     WB_WATCH_JSON
+     ```
+
+   - No change: print nothing but step 5's lines. Go to Arm.
+   - A change: gather `items` for the ranks in `changed` only, as *Refresh* step 3 does.
+     Run `board` on `<state file>` with `workspaces` and those `items`. Render and publish as
+     *Refresh* step 4 does. Go to Arm.
+   - Do not arm before `changes` and `board` finish.
+4. **Stop.** When `watch` prints `"wait": null`, arm nothing and print nothing.
+5. **A failed read.** On exit 0, print each `digest-state:` stderr line from `changes` or
+   `board`. The wake continues to Arm. On a non-zero exit from `changes`, print
+   `Watch stopped: <the stderr line>`. Arm nothing.
